@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.img
+*.log
+*.pem
+*.key
+*.pk8
+review*.json
+local.json
+.env
+xperia-265/
+pdx256-r*-return/
