@@ -1,6 +1,10 @@
 # Xperia 1 VII • pdx256 recovery
 
-**R5.35 is an experimental TeamWin port for one XQ-FS72 on Sony 71.1.A.2.265.** The R5.34 menu test passed on the handset. R5.35 has been checked on the host and awaits its first device result. There is no release for general phone installation.
+**R5.35 is an experimental TeamWin port for one XQ-FS72 on Sony 71.1.A.2.265.** The R5.34 menu test passed on the handset. R5.35 ran its signed RAM test on the phone and displayed `PDX535 PASS`. There is no release for general phone installation.
+
+[Newer TeamWin and OrangeFox source, tests and results](bringup/) · [LineageOS bring-up](https://github.com/TacitusVox/pdx256-lineage/tree/main/bringup)
+
+The R5.40 OrangeFox RAM test passed too. R5.71 addressed a busy super partition in the dedicated installer. Normal LineageOS startup on B still loops. The older instructions below refer to R5.35.
 
 [Technical findings](FINDINGS.md) · [Operator guide](pdx256-r535-steps.pdf)
 

@@ -1,0 +1,79 @@
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -4808,36 +4808,7 @@
+ }
+ 
+ void TWPartitionManager::Unlock_Block_Partitions() {
+-	int fd, OFF = 0;
+-
+-	const std::string block_path = "/dev/block/";
+-	DIR* d = opendir(block_path.c_str());
+-	if (d != NULL) {
+-		struct dirent* de;
+-		while ((de = readdir(d)) != NULL) {
+-			if (de->d_type == DT_BLK) {
+-				std::string block_device = block_path + de->d_name;
+-				if ((fd = open(block_device.c_str(), O_RDONLY | O_CLOEXEC)) < 0) {
+-					#ifdef OF_LOOP_DEVICE_ERRORS_TO_LOG
+-					LOGINFO("unable to open block device %s: %s\n", block_device.c_str(), strerror(errno));
+-					#else
+-					LOGERR("unable to open block device %s: %s\n", block_device.c_str(), strerror(errno));
+-					#endif
+-					continue;
+-				}
+-				if (ioctl(fd, BLKROSET, &OFF) == -1) {
+-					#ifdef OF_LOOP_DEVICE_ERRORS_TO_LOG
+-					LOGINFO("Unable to unlock %s: %s\n", block_device.c_str(), strerror(errno));
+-					#else
+-					LOGERR("Unable to unlock %s: %s\n", block_device.c_str(), strerror(errno));
+-					#endif
+-					continue;
+-				}
+-				close(fd);
+-			}
+-		}
+-		closedir(d);
+-	}
++	printf("PDX550 keeping block read-only flags unchanged\n");
+ }
+ 
+ bool TWPartitionManager::Unmap_Super_Devices() {
+--- a/gui/nanosvg.cpp
++++ b/gui/nanosvg.cpp
+@@ -75,7 +75,9 @@
+ 	surface = (GGLSurface *)malloc(sizeof(GGLSurface));
+ 	memset(surface, 0, sizeof(GGLSurface));
+ 
+-	surface->version = sizeof(surface);
++	static_assert(sizeof(*surface) == 48, "Unexpected GGLSurface ABI");
++	static const char pdx550Surface[] __attribute__((used, retain)) = "PDX550 SVG surface header 48";
++	surface->version = sizeof(*surface);
+ 	surface->width = w;
+ 	surface->height = h;
+ 	surface->stride = w;
+--- a/gui/resources.cpp
++++ b/gui/resources.cpp
+@@ -457,7 +457,9 @@
+ 	surface = (GGLSurface *)malloc(sizeof(GGLSurface));
+ 	memset(surface, 0, sizeof(GGLSurface));
+ 
+-	surface->version = sizeof(surface);
++	static_assert(sizeof(*surface) == 48, "Unexpected GGLSurface ABI");
++	static const char pdx550Surface[] __attribute__((used, retain)) = "PDX550 shape surface header 48";
++	surface->version = sizeof(*surface);
+ 	surface->width = w;
+ 	surface->height = h;
+ 	surface->stride = w;
+--- a/gui/scrolllist.cpp
++++ b/gui/scrolllist.cpp
+@@ -423,7 +423,9 @@
+ 		uint32_t* hl_img = nullptr;
+ 		surface = (GGLSurface *)malloc(sizeof(GGLSurface));
+ 		memset(surface, 0, sizeof(GGLSurface));
+-		surface->version = sizeof(surface);
++		static_assert(sizeof(*surface) == 48, "Unexpected GGLSurface ABI");
++		static const char pdx550Surface[] __attribute__((used, retain)) = "PDX550 list surface header 48";
++		surface->version = sizeof(*surface);
+ 
+ 		// [Yacha] Apply padding correctly to the group background
+ 		if (groupStatus == 1 || groupStatus == 4) { // First or single item
