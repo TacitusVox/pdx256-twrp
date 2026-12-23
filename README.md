@@ -1,5 +1,7 @@
 # Xperia 1 VII • pdx256 recovery
 
+**23 December 2026: [stage 1](bringup/stage1/).** A TeamWin and an OrangeFox image, built from the stock 14.1 trees with one tool, start from `recovery_b` on the test phone. TeamWin's fastboot mode, ZIP install, sideload and Format Data were used for a clean LineageOS install. No decryption, battery level or slot switching yet. The text below is the earlier R5.35 record.
+
 **R5.35 is an experimental TeamWin port for one XQ-FS72 on Sony 71.1.A.2.265.** The R5.34 menu test passed on the handset. R5.35 ran its signed RAM test on the phone and displayed `PDX535 PASS`. There is no release for general phone installation.
 
 [Newer TeamWin and OrangeFox source, tests and results](bringup/) · [LineageOS bring-up](https://github.com/TacitusVox/pdx256-lineage/tree/main/bringup)
