@@ -203,7 +203,9 @@ If the screen stays on the logo
     menu.
 
 While you use it
-  - Format Data erases the storage of the Android in BOTH slots.
+  - Format Data erases the storage of the Android in BOTH slots. Before it,
+    remove the Google account and the screen lock in Android's settings. The
+    theft protection has a partition of its own and can stay on otherwise.
   - Never hold keys down while something is written. If the screen is dark,
     press the power key once, briefly.
   - Backup: choose the SD card and untick Data. A backup holds the images of

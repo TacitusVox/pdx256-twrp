@@ -153,7 +153,8 @@ class Case(unittest.TestCase):
                 self.assertIn(file, files)
             # What a stranger must know before he writes anything, and what is not known.
             for must in (*own, 'Unlocking erases the phone', 'Never lock', "never with Sony's kernel", 'Write one slot only',
-                         'sony-recovery_a.img', 'with the keys, not with a command', 'BOTH slots', 'serial number',
+                         'sony-recovery_a.img', 'with the keys, not with a command', 'BOTH slots. Before it, remove the Google account and the screen lock',
+                         'serial number',
                          'Never flash vbmeta with --disable-verity', 'If System and Vendor are not in the list',
                          'full access over USB', 'leave "Flash to both slots" unticked',
                          'back to the recovery at every start', 'restore it only while the same slot runs',
