@@ -1150,6 +1150,10 @@ def publish(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.new')
     temp.write_bytes(data)
+    if path.is_file():
+        # Some of TeamWin's sources are marked as programs. Without the mark git takes them for
+        # changed, even after "undo", and a sync that brings a newer one of them stops.
+        shutil.copymode(path, temp)
     os.replace(temp, path)
 
 

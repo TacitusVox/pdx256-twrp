@@ -639,6 +639,16 @@ class Tree(unittest.TestCase):
         for name in s1.DISPLAY:
             self.assertEqual((self.minui / name).read_text(), f'// upstream {name}\n')
 
+    def test_the_sources_keep_their_mode(self):
+        files = [self.tree / name for name in s1.PATCHES] + [self.minui / name for name in s1.DISPLAY]
+        for number, file in enumerate(files):
+            file.chmod(0o755 if number % 2 else 0o644)
+        before = [file.stat().st_mode for file in files]
+        for step in ('apply', 'undo'):
+            code, text = self.go(step)
+            self.assertEqual(code, 0, text)
+            self.assertEqual([file.stat().st_mode for file in files], before, step)
+
     def test_the_first_saved_copy_is_kept(self):
         self.go('apply')
         (self.device / 'BoardConfig.mk').write_text('# edited after apply\n')
