@@ -210,6 +210,11 @@ phone. Use TWRP for it. In OrangeFox it was not tried, and if System and Vendor 
 feature of the storage that Android expects. If you want to do anything else in the recovery afterwards, choose
 Reboot > Recovery first.
 
+**Before you format, remove the Google account and the screen lock in Android's settings,** above all if you want to sell the
+phone. Android's theft protection has a partition of its own, and Format Data does not reach it. The next set-up can then ask
+for the old account, and a LineageOS without Google apps can refuse every PIN and every app. This comes from reading the
+sources. Nobody tried it on this phone.
+
 **Backups** were not tried. If you make one, choose the SD card as storage and untick Data and Super. Super holds the systems
 of both slots. The other images are those of the running slot, and the backup does not say which one that was. Write the letter
 into its name, and restore it only while the same slot runs.
