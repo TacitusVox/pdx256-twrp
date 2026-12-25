@@ -14,8 +14,9 @@ two differ, follow this page.
 
 **Not yet, if Sony's Android is on your phone.** The images have no kernel of their own. They start with the one of the slot
 they are written to. Up to 25 December 2026 they were only started on a slot that holds this project's LineageOS with its own
-kernel (6.6.127), never with Sony's kernel. Nobody knows whether they come up there. Do not install the LineageOS package of
-23 December 2026 to get such a slot.
+kernel (6.6.127), never with Sony's kernel. Nobody knows whether they come up there. So LineageOS goes on first, from a PC.
+Whether its zip is out yet stands on [the page of pdx256-lineage](https://github.com/TacitusVox/pdx256-lineage). Never take
+the package of 23 December 2026 for this.
 [It can leave the phone unable to start.](https://github.com/TacitusVox/pdx256-lineage#what-is-wrong-with-the-package-of-23-december-2026)
 
 **Not, if you want to read or back up the data on your phone.** The internal storage is encrypted, and neither recovery can
@@ -24,8 +25,8 @@ open it.
 **Not, if you have another model of the Xperia 1 VII.** Nobody has tried one, and nothing here checks the model for you.
 
 What TWRP is good for today: Format Data, saving and writing partitions, a fastboot mode that writes a LineageOS image set,
-and full access through ADB. OrangeFox was tried much less. There is no package of this project yet that you install from these
-recoveries. A LineageOS zip for both is in preparation.
+and full access through ADB. OrangeFox was tried much less. The LineageOS zip of this project is made for both. The page of
+pdx256-lineage says whether it is out yet, and which of the two has installed it on a phone.
 
 A wrong step can cost all data on the phone or leave it without a working Android. You need
 
