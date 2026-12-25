@@ -14,7 +14,9 @@ two differ, follow this page.
 
 **Not yet, if Sony's Android is on your phone.** The images have no kernel of their own. They start with the one of the slot
 they are written to. Up to 25 December 2026 they were only started on a slot that holds this project's LineageOS with its own
-kernel (6.6.127), never with Sony's kernel. Nobody knows whether they come up there.
+kernel (6.6.127), never with Sony's kernel. Nobody knows whether they come up there. Do not install the LineageOS package of
+23 December 2026 to get such a slot.
+[It can leave the phone unable to start.](https://github.com/TacitusVox/pdx256-lineage#what-is-wrong-with-the-package-of-23-december-2026)
 
 **Not, if you want to read or back up the data on your phone.** The internal storage is encrypted, and neither recovery can
 open it.
