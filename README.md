@@ -86,8 +86,9 @@ More was tried in TWRP. Take it if you have no reason for the other.
    Install Image has a tick box "Flash to both slots". Use neither: the other slot may hold the last good recovery you have.
 4. **Never use `fastboot reboot recovery` or `adb reboot recovery` for the first start.** The phone remembers such a request
    until a recovery has run. If the image does not come up, the phone goes back to it at every start.
-5. **OrangeFox: never use Advanced > Flash current OrangeFox,** and never choose "Install Recovery Ramdisk" under Install
-   Image. The first overwrites the recovery of the other slot, the second the recoveries of both.
+5. **OrangeFox: never use Menu > Flash current OrangeFox,** and on the Install Image page never "Install Recovery Ramdisk"
+   and never the button "Install Ramdisk". The first overwrites the recovery of the other slot, the other two the recoveries of
+   both.
 6. **TWRP: never use Advanced > Install TWRP App,** and decline the app when the recovery offers it. After Format Data it keeps
    Android from starting.
 7. **Never choose Super under Install Image.** It holds the systems of both slots.

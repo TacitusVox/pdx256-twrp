@@ -87,7 +87,9 @@ service here only reads.
 
 Read: the recovery starts Android's update engine for every zip with a `payload.bin` and does not ask first whether slots can be
 switched. The engine writes the other slot and may give up the partitions of the running one for room. The switch at the end is
-refused. After a refused switch in the Reboot menu the recovery goes on with the other slot as if it were the running one.
+refused. After a refused switch in the Reboot menu the recovery goes on with the other slot as if it were the running one. The
+tool now changes both: such a package is refused before anything is written, and after a refused switch the recovery stays with
+the running slot. Not tried on the phone yet.
 
 ## Data
 
@@ -99,14 +101,16 @@ refused. After a refused switch in the Reboot menu the recovery goes on with the
 - Case folding is only switched on if the property `external_storage.casefold.enabled` is 1. The recovery takes it from the vendor
   partition with the library `libresetprop`. The library only comes into the image together with the program `resetprop`.
 - Read: "Erase all data" in Android sends `--wipe_data`. TeamWin then tries to delete files, cannot open `/data` and starts
-  Android again. Android 16 has deleted its keys before that.
+  Android again. Android 16 has deleted its keys before that. The tool now turns the request into a format. Not tried on the
+  phone yet.
 
 ## Start: the race for the storage
 
 Init starts the recovery as soon as the first storage node exists. The recovery reads its partition table once. If the node of
 `super` is not there yet, `system`, `vendor` and the other logical partitions are missing for the whole session, and Format
 Data finds no vendor setting. In the one recorded start of OrangeFox this happened. TWRP was lucky so far: it waited a second
-for another node. A restart of the recovery gives it another chance.
+for another node. A restart of the recovery gives it another chance. The start-up script now waits for the nodes of `super` and
+`userdata` before the recovery starts. Not tried on the phone yet.
 
 ## Heat, battery, clock
 
@@ -137,9 +141,9 @@ The device files are the same. These things differ from TeamWin's tree:
 - Three places in the theme code store a wrong version number in the pictures they make. The display files do not draw such a
   picture. The tool corrects the number.
 - `isaac()` and `randinit()` in the bundled encryption library get prototypes. The compiler refuses them otherwise.
-- Read: the list under Install Image has an entry "Install Recovery Ramdisk", because `magiskboot` is in the image and
-  `OF_AB_DEVICE_WITH_RECOVERY_PARTITION` is set. It writes the recovery of both slots. TWRP does not show the entry, since
-  `magiskboot` is not in its image.
+- Read: the Install Image page has an entry "Install Recovery Ramdisk" and a button "Install Ramdisk", because `magiskboot` is in
+  the image and `OF_AB_DEVICE_WITH_RECOVERY_PARTITION` is set. Both write the recovery of both slots. The tool now takes both
+  away. TWRP shows neither, since `magiskboot` is not in its image.
 - The packaging script reads its settings from `/tmp/pdx256/fox_env.sh`, which `lunch` would write. The tool starts the build
   without `lunch` and writes the file itself.
 
