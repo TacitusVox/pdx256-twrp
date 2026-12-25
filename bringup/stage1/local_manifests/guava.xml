@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- TeamWin's manifest leaves out external/guava, and the build stops without it. -->
+<manifest>
+  <project path="external/guava" name="platform/external/guava" remote="aosp" revision="refs/tags/android-14.0.0_r67" groups="pdk" />
+</manifest>

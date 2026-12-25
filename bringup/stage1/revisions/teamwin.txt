@@ -1,0 +1,32 @@
+# TeamWin tree: the projects of the manifest that follow a branch.
+# folder, repository, commit, branch, date of the commit. How these were found: ../SOURCES.md
+bootable/recovery                              https://github.com/TeamWin/android_bootable_recovery                                426b747737e7ce9e9e17da5b4d2ba883f296aec7  android-14.1      2025-09-08
+build/make                                     https://github.com/TeamWin/android_build                                            506df226dd003a364916b6b3ee1eb3bf9064f97f  android-14.1      2025-02-04
+build/soong                                    https://github.com/TeamWin/android_build_soong                                      fed50f11f6d8dd08dd157e5450e938e2d11dbbb3  android-14.1      2025-04-27
+cts                                            https://github.com/TeamWin/android_cts                                              06e31e2f4ace8e0a112b15366545438e29f906b6  android-14.1      2025-02-09
+device/qcom/common                             https://github.com/TeamWin/android_device_qcom_common                               2cf934339972feb6f711e5ad182b82157269c7f3  android-12.1      2021-03-10
+device/qcom/twrp-common                        https://github.com/TeamWin/android_device_qcom_twrp-common                          98506f7919102378c8d52ee7d6a94a867f1b4c55  android-14.1      2023-10-09
+external/bash                                  https://github.com/LineageOS/android_external_bash                                  e394fc5f5f254fd9b7a16306a84c19d9d9ae886f  lineage-21.0      2024-03-25
+external/icu                                   https://github.com/TeamWin/android_external_icu                                     ac1ccb521023c03a2dcc4b8be4dd4dc15d7224b4  android-14.1      2025-02-05
+external/libchrome                             https://github.com/TeamWin/android_external_libchrome                               2fe551e19b2b9c8ec647bfabd8da4a3cf048fa7c  android-14.1      2025-02-07
+external/libncurses                            https://github.com/LineageOS/android_external_libncurses                            0ad6497d4121ab2dc2fa8bf61f74cdfc897d58b5  lineage-21.0      2024-10-16
+external/libxml2                               https://github.com/TeamWin/android_external_libxml2                                 ee09a0753c6c327d93f61bf70bc5e378d003d6e5  android-14.1      2025-02-05
+external/lptools                               https://github.com/phhusson/vendor_lptools                                          c8be7de57b80eab61a6f94ec86464a01fb9056f2  master            2023-02-25
+external/magisk-prebuilt                       https://github.com/TeamWin/external_magisk-prebuilt                                 1e91763f0e216c2a674d018811967e0837b27e0e  android-12.1      2024-01-21
+external/nano                                  https://github.com/LineageOS/android_external_nano                                  30d82ca6c13e675e9dea93bccd931daf1c8e9509  lineage-21.0      2024-10-16
+external/ntfs-3g                               https://github.com/LineageOS/android_external_ntfs-3g                               7471d6403640f1cd0878cc2c87279571a497bcb7  lineage-21.0      2022-10-03
+external/python3                               https://github.com/TeamWin/android_external_python3                                 f354c1f20ec9e8a44353acdf0f2d9151dfdeb860  android-12.1      2022-05-29
+external/sqlite                                https://github.com/TeamWin/android_external_sqlite                                  c6a5d80ebdbbfbfe593a71de67d66caa3122cd4d  android-14.1      2025-02-05
+hardware/interfaces                            https://github.com/TeamWin/android_hardware_interfaces                              a155fffda456a650c3b89c5d13092172446782a8  android-14.1      2025-02-05
+hardware/qcom-caf/bootctrl                     https://github.com/LineageOS/android_hardware_qcom_bootctrl                         581fb573e1e26168f7fd56f5ad84ce75d92fe623  lineage-21.0-caf  2023-10-24
+prebuilts/tools-lineage                        https://github.com/LineageOS/android_prebuilts_tools-lineage                        10b65c9a4181390c2258a8c4f947e31f649b6756  lineage-21.0      2024-09-29
+system/core                                    https://github.com/TeamWin/android_system_core                                      ab2f1a4834dd01c2aa17989b887b1e794c3d342d  android-14.1      2025-08-23
+system/extras                                  https://github.com/TeamWin/android_system_extras                                    a2dd28081e2113cd7cd64dc55feeb463b04c2fd3  android-14.1      2025-02-09
+system/libhidl                                 https://github.com/TeamWin/android_system_libhidl                                   ec0019a962dee742a63d3d276ba511af6b12c62f  android-14.1      2025-02-05
+system/security                                https://github.com/TeamWin/android_system_security                                  9ec5fc2c0a4a82e46313d32d0616596a94655ab0  android-14.1      2025-05-02
+system/update_engine                           https://github.com/TeamWin/android_system_update_engine                             14f6fac900fb4b242be7bb68ff778e0d97c33829  android-14.1      2025-02-05
+system/vold                                    https://github.com/TeamWin/android_system_vold                                      8e2fb2556d9d4d0b2ad5fea2e301d7c445a1ddb5  android-14.1      2025-09-28
+vendor/qcom/opensource/commonsys-intf/display  https://github.com/LineageOS/android_vendor_qcom_opensource_display-commonsys-intf  bfd8bbc7536d4a06cb4f541a70e029060a0c7e90  lineage-21.0      2024-11-04
+vendor/qcom/opensource/interfaces              https://github.com/LineageOS/android_vendor_qcom_opensource_interfaces              4ec046ad5f7402b07f673df1afe941e8466a9bb1  lineage-21.0      2024-11-04
+vendor/qcom/opensource/vibrator                https://github.com/LineageOS/android_vendor_qcom_opensource_vibrator                b8de11976adfc335a2c2981605a40a5e1062ea4a  lineage-21.0      2024-05-24
+vendor/twrp                                    https://github.com/TeamWin/android_vendor_twrp                                      1b4b1ff73617ff690ea525e1e1955ae9be603cbf  android-14.1      2024-09-07

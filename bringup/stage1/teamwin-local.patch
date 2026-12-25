@@ -1,0 +1,71 @@
+Three small changes that the TeamWin image needs and recovery_stage1.py does not make.
+
+For TeamWin's recovery sources only (bootable/recovery, branch android-14.1, commit
+426b747737e7ce9e9e17da5b4d2ba883f296aec7). In OrangeFox's tree the tool changes rand.c and rand.h
+itself, and that image was built without the third change.
+
+  openaes/src/isaac/rand.c, rand.h   Two functions get prototypes. The compiler of this tree refuses
+                                     the older way of writing them.
+  prebuilt/Android.mk                The step that collects the files of the recovery copies
+                                     task_profiles.json. Now it waits until that file is there.
+
+Use it before the tool, in bootable/recovery:  git apply /path/to/teamwin-local.patch
+Afterwards the files have these SHA-256 sums:
+  e5c1ca4995d6221cb50895e4ab87b46b88b6f6b66f4ef0dcbcfd4a1173802651  openaes/src/isaac/rand.c
+  3efa6e7ebb16e64918e223648b8908897e0b510fce8027f374e99fcfdf9a99eb  openaes/src/isaac/rand.h
+  8aa2cbc6bc65b177126fa2c4f20defac36e2bd4cf3094af30d1a29611ace88aa  prebuilt/Android.mk
+Each change is under the licence of the file it changes.
+
+diff --git a/openaes/src/isaac/rand.c b/openaes/src/isaac/rand.c
+index 63babc7..f9e34b7 100644
+--- a/openaes/src/isaac/rand.c
++++ b/openaes/src/isaac/rand.c
+@@ -25,8 +25,7 @@ MODIFIED:
+   *(r++) = b = ind(mm,y>>RANDSIZL) + x; \
+ }
+ 
+-void     isaac(ctx)
+-randctx *ctx;
++void isaac(randctx *ctx)
+ {
+    register ub4 a,b,x,y,*m,*mm,*m2,*r,*mend;
+    mm=ctx->randmem; r=ctx->randrsl;
+@@ -62,9 +61,7 @@ randctx *ctx;
+ }
+ 
+ /* if (flag==TRUE), then use the contents of randrsl[] to initialize mm[]. */
+-void randinit(ctx, flag)
+-randctx *ctx;
+-word     flag;
++void randinit(randctx *ctx, word flag)
+ {
+    word i;
+    ub4 a,b,c,d,e,f,g,h;
+diff --git a/openaes/src/isaac/rand.h b/openaes/src/isaac/rand.h
+index 73f6e3e..32ac870 100644
+--- a/openaes/src/isaac/rand.h
++++ b/openaes/src/isaac/rand.h
+@@ -36,9 +36,9 @@ typedef  struct randctx  randctx;
+  If (flag==TRUE), then use the contents of randrsl[0..RANDSIZ-1] as the seed.
+ ------------------------------------------------------------------------------
+ */
+-void randinit(/*_ randctx *r, word flag _*/);
++void randinit(randctx *ctx, word flag);
+ 
+-void isaac(/*_ randctx *r _*/);
++void isaac(randctx *ctx);
+ 
+ 
+ /*
+diff --git a/prebuilt/Android.mk b/prebuilt/Android.mk
+index f3b7160..2f3f9ba 100755
+--- a/prebuilt/Android.mk
++++ b/prebuilt/Android.mk
+@@ -448,6 +448,7 @@ include $(BUILD_PHONY_PACKAGE)
+ #build out TWRP ramdisk
+ include $(CLEAR_VARS)
+ LOCAL_MODULE := twrp_ramdisk
++LOCAL_ADDITIONAL_DEPENDENCIES += $(TARGET_OUT_ETC)/task_profiles.json
+ LOCAL_MODULE_TAGS := optional
+ LOCAL_MODULE_CLASS := EXECUTABLES
+ LOCAL_MODULE_PATH := $(TARGET_RECOVERY_ROOT_OUT)

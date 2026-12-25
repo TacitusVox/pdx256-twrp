@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import struct
 import sys
+import shutil
 import tempfile
 import unittest
 
@@ -74,14 +75,49 @@ def archive(entries):
     return bytes(out) + b'\0' * 512
 
 
-def image(entries, size=s1.IMAGE_BYTES, kernel=0):
+def image(entries, size=s1.IMAGE_BYTES, kernel=0, footer=b'AVBf'):
     packed = legacy(archive(entries))
     head = bytearray(4096)
     head[:8] = b'ANDROID!'
     struct.pack_into('<II', head, 8, kernel, len(packed))
     struct.pack_into('<I', head, 40, 4)
     body = bytes(head) + b'\0' * ((kernel + 4095) & ~4095) + packed
-    return body + b'\0' * (size - len(body))
+    return body + b'\0' * (size - 64 - len(body)) + footer.ljust(64, b'\0')
+
+
+def linked(needs=(), wants=(), offers=(), weak=(), extra=b'', old_hash=False):
+    """A minimal program or library with the tables Android's loader reads: the libraries it
+    names, the functions it wants (weak ones may stay open) and those it offers."""
+    strings, at = b'\0', {}
+    for name in (*needs, *weak, *wants, *offers):
+        at[name] = len(strings)
+        strings += name.encode() + b'\0'
+    row = lambda name, info, section: struct.pack('<IBBHQQ', at[name], info, 0, section, 0, 0)
+    symbols = bytes(24) + b''.join([*(row(n, 0x22, 0) for n in weak), *(row(n, 0x12, 0) for n in wants),
+                                    *(row(n, 0x12, 7) for n in offers)])
+    first, last = 1 + len(weak) + len(wants), 1 + len(weak) + len(wants) + len(offers)
+    if old_hash:
+        table, tag = struct.pack('<II', 1, last) + bytes(4 + 4 * last), 4
+    else:           # one bucket, one chain; the lowest bit marks its end
+        chain = [2] * len(offers)
+        if chain:
+            chain[-1] = 3
+        table = struct.pack('<IIIIQI', 1, first, 1, 0, 0, first if offers else 0) + struct.pack(f'<{len(chain)}I', *chain)
+        tag = 0x6ffffef5
+    base, start = 0x10000, 64 + 2 * 56
+    places = [start]
+    for part in (strings, symbols, table):
+        places.append(places[-1] + len(part) + -len(part) % 8)
+    dynamic = [(1, at[name]) for name in needs] + [(5, base + places[0]), (6, base + places[1]), (tag, base + places[2]), (0, 0)]
+    dynamic = b''.join(struct.pack('<QQ', *entry) for entry in dynamic)
+    body = b''.join(part + bytes(-len(part) % 8) for part in (strings, symbols, table)) + dynamic + extra
+    head = bytearray(64)
+    head[:6] = b'\x7fELF\x02\x01'
+    struct.pack_into('<Q', head, 32, 64)
+    struct.pack_into('<HH', head, 54, 56, 2)
+    size = start + len(body)
+    return (bytes(head) + struct.pack('<IIQQQQQQ', 1, 5, 0, base, base, size, size, 4096)
+            + struct.pack('<IIQQQQQQ', 2, 4, places[3], base + places[3], base + places[3], len(dynamic), len(dynamic), 8) + body)
 
 
 def elf(names, wide=True):
@@ -104,14 +140,24 @@ def elf(names, wide=True):
     return bytes(head) + first + entry + path
 
 
+RECOVERY_MARKS = (s1.TEAMWIN_MARK, s1.SLOT_MARK, s1.INSTALL_MARK, s1.CASE_MARK, b'\0' + s1.WIPE_MARK, s1.BATTERY_MARK,
+                  s1.APP_MARK)
+
+
+def recovery_program(without=(), needs=(s1.PROPLIB, 'libc.so'), extra=b''):
+    return linked(needs, ('setprop', 'printf'), extra=b' '.join(m for m in RECOVERY_MARKS if m not in without) + extra)
+
+
 def good_entries():
     entries = {
         'system/bin/servicemanager': (0o100755, elf(s1.LOADER_WANTED)),
         'system/bin/linker64': (0o100755, b'\x7fELF the loader'),
-        f'system/lib64/hw/{s1.SLOT_LIBRARY}.so': (0o100644, b'\x7fELF' + b' '.join(s1.SLOT_MARKS)),
-        'system/bin/fastbootd': (0o100755, b'\x7fELF fastbootd ' + s1.FASTBOOT_MARK),
-        'system/bin/recovery': (0o100755, b'\x7fELF recovery ' + s1.TEAMWIN_MARK + b' ' + s1.PROPLIB.encode()),
-        'system/lib64/' + s1.PROPLIB: (0o100644, b'\x7fELF the property library'),
+        f'system/lib64/hw/{s1.SLOT_LIBRARY}.so': (0o100644, linked(['libc.so'], ['printf'], ['HIDL_FETCH_IBootControl'],
+                                                                   extra=b' '.join(s1.SLOT_MARKS))),
+        'system/bin/fastbootd': (0o100755, linked(['libc.so'], ['printf'], extra=s1.FASTBOOT_MARK)),
+        'system/bin/recovery': (0o100755, recovery_program()),
+        'system/lib64/' + s1.PROPLIB: (0o100644, linked(['libc.so'], ['malloc'], ['setprop'])),
+        'system/lib64/libc.so': (0o100644, linked(offers=['malloc', 'printf'], old_hash=True)),
         'system/bin/pdx256-cpu.sh': (0o100755, s1.CPU_SH.encode()),
         'system/etc/task_profiles.json': (0o100644, b'{"AggregateProfiles": [{"Name": "SCHED_SP_BACKGROUND"}]}'),
         'system': (0o40755, b''), 'system/bin': (0o40755, b''),
@@ -123,12 +169,107 @@ def good_entries():
         'twres/splash.xml': (0o100644, b'<recovery>' + s1.SPLASH_MARK + b'</recovery>'),
         'prop.default': (0o100644, b'ro.debuggable=1\n'),
         'system/lib64/libminuitwrp.so': (0o100644, b'\x7fELF' + b' '.join(s1.MARKS)),
-        'system/bin/toybox': (0o100755, b'\x7fELF toybox'),
+        'system/bin/toybox': (0o100755, linked(['libc.so'], ['printf'], weak=['__gmon_start__'])),
         'system/bin/sh': (0o120777, b'toybox'),
     }
     for name in s1.PROGRAMS:
-        entries.setdefault(f'system/bin/{name}', (0o100755, b'\x7fELF ' + name.encode()))
+        entries.setdefault(f'system/bin/{name}', (0o100755, linked(['libc.so'], ['malloc'])))
     return entries
+
+
+# The surroundings of the exchanged lines, as small as they can be, with TeamWin's names.
+LINES_HARNESS = r'''
+#include <cstdio>
+#include <map>
+#include <string>
+using std::string;
+#define LOGINFO(...) (void)snprintf(note, sizeof note, __VA_ARGS__)
+#define LOGERR(...) (void)snprintf(note, sizeof note, __VA_ARGS__)
+#define gui_msg(x) (void)(x)
+char note[300];
+struct msg { enum kind { kError }; };
+struct Msg { Msg(msg::kind, const char*) {} int operator()(const string&) const { return 0; } };
+struct Partition { bool Can_Flash_Img = true; } held, *superPartition = &held;
+namespace DataManager {
+std::map<string, int> values;
+int GetIntValue(const char* name) { return values[name]; }
+void SetValue(const char* name, int value) { values[name] = value; }
+}
+
+bool accepts;
+struct Answer { bool isOk() const { return true; } };
+string Active_Slot_Display = "B";
+void Set_Active_Slot(const string& Slot) {
+	{
+		{
+			struct { bool success; } result = {accepts};
+			Answer ret;
+@SLOT@	}
+	Active_Slot_Display = Slot;
+}
+
+string vendor;
+namespace android { namespace base {
+bool GetBoolProperty(const char*, bool other) { return vendor.empty() ? other : vendor == "1"; }
+} }
+bool casefold() {
+	bool needs_casefold = false;
+	{
+@CASE@	}
+	return needs_casefold;
+}
+
+enum { INSTALL_SUCCESS, INSTALL_ERROR };
+bool engine;
+int install() {
+	int ret_val = INSTALL_SUCCESS;
+	{
+		{
+@INSTALL@			engine = true;
+		}
+	}
+	return ret_val;
+}
+
+struct { int left = 60; bool off = false;
+	bool isScreenOff() { return off; }
+	void resetTimerAndUnblank() { left = 60; off = false; }
+	void checkForTimeout() { if (--left <= 0) off = true; } } blankTimer;
+const char* minutes(bool dark) {
+	blankTimer.resetTimerAndUnblank();
+	blankTimer.off = dark;
+	for (int i = 0; i < 300; i++) {
+@SCREEN@	}
+	return blankTimer.off ? "dark" : "lit";
+}
+
+struct TWFunc { static void checkforapp(); };
+@APP@	DataManager::SetValue("tw_app_install_status", 1);
+}
+const char* Insert_ORS_Command(const char* text) { return text; }
+struct { std::map<string, string> values; void SetValue(const char* name, const char* value) { values[name] = value; } } mConst;
+
+int main() {
+	Set_Active_Slot("A"); printf("slot: %s\n", Active_Slot_Display.c_str());
+	Active_Slot_Display = "B"; accepts = true;
+	Set_Active_Slot("A"); printf("accepted: %s\n", Active_Slot_Display.c_str());
+	printf("vendor_missing: %d\n", casefold());
+	vendor = "0"; printf("vendor_no: %d\n", casefold());
+	vendor = "1"; printf("vendor_yes: %d\n", casefold());
+	int code = install(); printf("payload: %s\n", engine ? "engine ran" : code == INSTALL_ERROR ? "refused" : "lost");
+	DataManager::SetValue("tw_busy", 1); printf("busy: %s\n", minutes(false)); printf("switched_off: %s\n", minutes(true));
+	DataManager::SetValue("tw_busy", 0); printf("idle: %s\n", minutes(false));
+	TWFunc::checkforapp(); printf("app: %d\n", DataManager::GetIntValue("tw_app_install_status"));
+	printf("request: %s", @WIPE@);
+@SUPER@	printf("super: %d\n", superPartition->Can_Flash_Img);
+	for (int magiskboot = 0; magiskboot < 2; magiskboot++) {
+	if (magiskboot)
+@REPACK@	else
+		mConst.SetValue("tw_has_repack_tools", "0");
+	printf("repack_%d: %s\n", magiskboot, mConst.values["tw_has_repack_tools"].c_str());
+	}
+}
+'''
 
 
 def run(*argv):
@@ -161,7 +302,7 @@ class Formats(unittest.TestCase):
     def test_archive_and_links(self):
         files = s1.cpio(archive(good_entries()) + archive({'second': (0o100644, b'two')}))
         self.assertEqual(files['second'][1], b'two')
-        self.assertEqual(s1.target(files, 'system/bin/sh'), b'\x7fELF toybox')
+        self.assertEqual(s1.target(files, 'system/bin/sh'), good_entries()['system/bin/toybox'][1])
         self.assertIsNone(s1.target(files, 'system/bin/absent'))
 
     def test_wrong_ramdisk_format_stops(self):
@@ -243,20 +384,106 @@ class Images(unittest.TestCase):
             self.assertTrue(s1.loader(real.read_bytes()).startswith('/lib'))
 
     def test_an_image_with_the_unchanged_fastboot_program_fails(self):
-        for body in (b'\x7fELF fastbootd ' + s1.FASTBOOT_GONE,
-                     b'\x7fELF fastbootd ' + s1.FASTBOOT_GONE + s1.FASTBOOT_MARK, b'\x7fELF fastbootd'):
+        for extra in (s1.FASTBOOT_GONE, s1.FASTBOOT_GONE + s1.FASTBOOT_MARK, b''):
             entries = good_entries()
-            entries['system/bin/fastbootd'] = (0o100755, body)
+            entries['system/bin/fastbootd'] = (0o100755, linked(extra=extra))
             code, text = self.check(entries)
             self.assertEqual(code, 1)
             self.assertIn('FAIL fastboot program hands back', text)
 
-    def test_an_image_without_the_frequency_limit_or_the_release_fails(self):
-        entries = good_entries()
-        entries['system/bin/recovery'] = (0o100755, b'\x7fELF recovery')
+    def test_every_change_of_the_recovery_program_has_its_row(self):
+        rows = {s1.TEAMWIN_MARK: 'recovery releases the logical partitions', s1.SLOT_MARK: 'recovery stays with its slot',
+                s1.INSTALL_MARK: 'recovery refuses A/B packages', s1.CASE_MARK: 'Format Data asks for case folding',
+                b'\0' + s1.WIPE_MARK: 'a request to erase the phone formats the data',
+                s1.BATTERY_MARK: 'no battery level is shown', s1.APP_MARK: 'the TWRP app is not offered'}
+        self.assertEqual(set(rows), set(RECOVERY_MARKS))
+        for mark, row in rows.items():
+            entries = good_entries()
+            entries['system/bin/recovery'] = (0o100755, recovery_program(without=(mark,)))
+            code, text = self.check(entries)
+            self.assertEqual(code, 1, row)
+            self.assertIn('FAIL ' + row, text)
+            self.assertEqual(text.count('FAIL '), 1, text)
+        # The old request beside the new one: the program still knows the wipe that does nothing.
+        entries['system/bin/recovery'] = (0o100755, recovery_program(extra=s1.WIPE_GONE))
         code, text = self.check(entries)
         self.assertEqual(code, 1)
-        self.assertIn('FAIL recovery releases the logical partitions', text)
+        self.assertIn('FAIL a request to erase the phone', text)
+
+    def test_an_image_without_a_signature_fails(self):
+        code, text = self.check(good_entries(), footer=b'')
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL signature at the end of the partition', text)
+        self.assertEqual(text.count('FAIL '), 1, text)
+
+    def test_the_start_file_has_to_wait_for_the_storage(self):
+        entries = good_entries()
+        entries['init.recovery.usb.rc'] = (0o100644, s1.START_RC.replace(s1.STORAGE_RC, '').encode())
+        code, text = self.check(entries)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL start-up script waits for the storage', text)
+        entries['init.recovery.usb.rc'] = (0o100644, (s1.START_RC + '\non boot\n    stop adbd\n').encode())
+        code, text = self.check(entries)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL start-up script as written', text)
+        self.assertEqual(text.count('FAIL '), 1, text)
+
+    def test_a_program_that_would_not_start_for_want_of_a_library_or_a_function_fails(self):
+        row = 'FAIL the programs the recovery starts find their libraries and functions'
+        hal = f'system/lib64/hw/{s1.SLOT_LIBRARY}.so'
+        cases = {
+            'adbd needs libabsent.so': ('system/bin/adbd', linked(['libc.so', 'libabsent.so'], ['malloc'])),
+            'adbd needs the function newer': ('system/bin/adbd', linked(['libc.so'], ['malloc', 'newer'])),
+            # An older copy of a library that lacks what the new program calls, one level down.
+            f'{s1.PROPLIB} needs the function late': ('system/lib64/' + s1.PROPLIB, linked(['libc.so'], ['late'], ['setprop'])),
+            'pdx256.so needs the function elsewhere': (hal, linked(['libc.so'], ['elsewhere'], extra=b' '.join(s1.SLOT_MARKS))),
+            'toybox needs the function gone': ('system/bin/toybox', linked(['libc.so'], ['gone'])),
+            'adbd is not a 64-bit program that can be read': ('system/bin/adbd', b'\x7fELF\x02\x01 cut short'),
+        }
+        for words, (name, body) in cases.items():
+            entries = good_entries()
+            entries[name] = (0o100755, body)
+            code, text = self.check(entries)
+            self.assertEqual(code, 1, words)
+            self.assertIn(row, text)
+            self.assertIn(words.replace('toybox', 'sh'), text)
+            self.assertEqual(text.count('FAIL '), 1, text)
+        # A function that another library of the same program offers is found; so is a weak one that nobody has.
+        entries = good_entries()
+        entries['vendor/lib64/libmore.so'] = (0o100644, linked(offers=['more']))
+        entries['system/bin/adbd'] = (0o100755, linked(['libc.so', 'libmore.so'], ['more', 'malloc'], weak=['nobody']))
+        code, text = self.check(entries)
+        self.assertEqual(code, 0, text)
+        # A program that nothing here starts does not count.
+        entries['system/bin/other'] = (0o100755, linked(['libabsent.so']))
+        self.assertEqual(self.check(entries)[0], 0)
+
+    def test_the_tables_of_a_real_program(self):
+        real = Path('/bin/ls').read_bytes() if Path('/bin/ls').is_file() else b''
+        if real[:6] != b'\x7fELF\x02\x01':
+            self.skipTest('no 64-bit program here')
+        needs, wants, offers = s1.linkage(real)
+        self.assertIn('libc.so.6', needs)
+        self.assertIn('malloc', wants)
+        self.assertNotIn('malloc', offers)
+
+    def test_an_orangefox_image_is_known_without_its_tree(self):
+        entries = good_entries()
+        entries['twres/splash.xml'] = (0o100644, b'<recovery/>')     # its own page
+        entries['sbin/foxstart.sh'] = (0o100755, b'#!/sbin/sh\n')
+        entries['system/bin/recovery'] = (0o100755, recovery_program(without=(s1.APP_MARK,), extra=s1.FOX_REPACK_MARK))
+        code, text = self.check(entries)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn('splash page', text)
+        for without, extra, row in (((s1.SLOT_MARK,), s1.FOX_REPACK_MARK, 'recovery stays with its slot'),
+                                    ((), b'', '"Install Ramdisk" is not offered')):
+            entries['system/bin/recovery'] = (0o100755, recovery_program(without=without, extra=extra))
+            code, text = self.check(entries)
+            self.assertEqual(code, 1)
+            self.assertIn('FAIL ' + row, text)
+            self.assertEqual(text.count('FAIL '), 1, text)
+
+    def test_an_image_without_the_frequency_limit_fails(self):
         for change in ('script', 'older script', 'service'):
             entries = good_entries()
             if change == 'script':
@@ -270,17 +497,19 @@ class Images(unittest.TestCase):
             self.assertIn('FAIL processor frequency is limited at start', text, change)
 
     def test_an_image_without_the_property_library_fails(self):
-        for change, row in (('absent', 'FAIL property library is in the image'),
-                            ('unused', 'FAIL recovery program uses the property library')):
+        for change, rows in (('absent', ('FAIL property library is in the image',
+                                         'FAIL the programs the recovery starts find their libraries')),
+                             ('unused', ('FAIL recovery program uses the property library',))):
             entries = good_entries()
             if change == 'absent':
                 del entries['system/lib64/' + s1.PROPLIB]
             else:
-                entries['system/bin/recovery'] = (0o100755, b'\x7fELF recovery ' + s1.TEAMWIN_MARK)
+                entries['system/bin/recovery'] = (0o100755, linked(['libc.so'], ['printf'], extra=b' '.join(RECOVERY_MARKS)))
             code, text = self.check(entries)
             self.assertEqual(code, 1, change)
-            self.assertIn(row, text)
-            self.assertEqual(text.count('FAIL '), 1, text)
+            for row in rows:
+                self.assertIn(row, text)
+            self.assertEqual(text.count('FAIL '), len(rows), text)
 
     def test_an_image_without_the_task_profiles_fails(self):
         entries = good_entries()
@@ -296,8 +525,10 @@ class Images(unittest.TestCase):
         code, text = self.check(entries)
         self.assertEqual(code, 1)
         self.assertIn('FAIL slot service that only reads', text)
-        entries[name] = (0o100644, b'\x7fELF some other slot service HIDL_FETCH_IBootControl')
-        self.assertEqual(self.check(entries)[0], 1)
+        entries[name] = (0o100644, linked(offers=['HIDL_FETCH_IBootControl'], extra=b'some other slot service'))
+        code, text = self.check(entries)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL slot service that only reads', text)
 
     def test_wrong_size_or_a_kernel_fails(self):
         self.assertEqual(self.check(good_entries(), size=8 << 20)[0], 1)
@@ -354,8 +585,15 @@ class Tree(unittest.TestCase):
                       + s1.TEAMWIN_OLD + '\n\t\tgui_msg("fastboot");\n}\n').encode()
         (self.tree / s1.TEAMWIN).parent.mkdir(parents=True, exist_ok=True)
         (self.tree / s1.TEAMWIN).write_bytes(self.entry)
+        self.sources = {}
+        for name, pairs in s1.PATCHES.items():
+            if name not in (s1.FASTBOOT, s1.TEAMWIN):       # those two are written above
+                body = '// more\n'.join(old for old, _ in pairs)
+                self.sources[name] = f'// stand-in for {name}\n{body}// end\n'.encode()
+                (self.tree / name).parent.mkdir(parents=True, exist_ok=True)
+                (self.tree / name).write_bytes(self.sources[name])
         self.splash = ('<recovery version="{themeversion}">\n' + s1.SPLASH_FIX[0][0] + '</recovery>\n').encode()
-        (self.tree / s1.SPLASH).parent.mkdir(parents=True)
+        (self.tree / s1.SPLASH).parent.mkdir(parents=True, exist_ok=True)
         (self.tree / s1.SPLASH).write_bytes(self.splash)
         self.splash_pins = (s1.SPLASH_PINNED, s1.SPLASH_FIXED)
         s1.SPLASH_PINNED = sha(self.splash)
@@ -400,6 +638,16 @@ class Tree(unittest.TestCase):
         self.assertFalse((self.device / 'init/twrp.flags').exists())
         for name in s1.DISPLAY:
             self.assertEqual((self.minui / name).read_text(), f'// upstream {name}\n')
+
+    def test_the_sources_keep_their_mode(self):
+        files = [self.tree / name for name in s1.PATCHES] + [self.minui / name for name in s1.DISPLAY]
+        for number, file in enumerate(files):
+            file.chmod(0o755 if number % 2 else 0o644)
+        before = [file.stat().st_mode for file in files]
+        for step in ('apply', 'undo'):
+            code, text = self.go(step)
+            self.assertEqual(code, 0, text)
+            self.assertEqual([file.stat().st_mode for file in files], before, step)
 
     def test_the_first_saved_copy_is_kept(self):
         self.go('apply')
@@ -494,12 +742,15 @@ class Tree(unittest.TestCase):
         self.assertEqual(self.go('apply')[0], 2)
 
     def test_a_tree_of_the_previous_tool_version_is_brought_up(self):
-        # What the tool wrote before the task profiles, before the frequency
-        # limit, and before the loader path and the slot service.
+        # What the tool wrote before the wait for the storage, before the task profiles,
+        # before the frequency limit, and before the loader path and the slot service.
         make = s1.DEVICE_MK.replace(s1.PROFILES_MK, '')
         self.assertIn(sha(make.encode()), s1.PRIOR['device.mk'])
         self.assertIn(sha(s1.DIAG_MK.replace(s1.PROFILES_MK, '').encode()), s1.PRIOR['device.mk'])
-        start = s1.START_RC.replace(s1.CPU_RC, '')
+        start = s1.START_RC.replace(s1.STORAGE_RC, '')
+        for known in (s1.PRIOR, s1.FOX_PRIOR):
+            self.assertIn(sha(start.encode()), known['init/pdx256-start.rc'])
+        start = start.replace(s1.CPU_RC, '')
         make = make.replace(s1.CPU_MK, '')
         self.assertIn(sha(start.encode()), s1.PRIOR['init/pdx256-start.rc'])
         self.assertIn(sha(make.encode()), s1.PRIOR['device.mk'])
@@ -595,18 +846,80 @@ class Tree(unittest.TestCase):
         self.assertEqual((self.tree / s1.TEAMWIN).read_bytes(), self.entry)
 
     def test_the_board_file_of_the_previous_version_is_known(self):
-        start = s1.BOARD.index('# The recovery has no battery data yet')
-        end = s1.BOARD.index('TW_NO_BATT_PERCENT := true\n') + len('TW_NO_BATT_PERCENT := true\n')
-        shown = s1.BOARD[:start] + s1.BOARD[end:]       # with the battery level shown
-        self.assertIn(sha(shown.encode()), s1.PRIOR['BoardConfig.mk'])
-        self.assertIn(sha((shown + s1.FOX_BOARD[len(s1.BOARD):]).encode()),
-                      s1.FOX_PRIOR['BoardConfig.mk'])
+        def without(text, first, last):
+            start, end = text.index(first), text.index(last) + len(last)
+            return text[:start] + text[end:]
+        shown = without(s1.BOARD, '# The recovery has no battery data', 'TW_NO_BATT_PERCENT := true\n')
+        shown = without(shown, '# Counted up with every published image', f'TW_DEVICE_VERSION := pdx256-{s1.BUILD}\n')
+        nine = ('\n# OrangeFox. The same nine settings as in vendorsetup.sh of this folder.\n'
+                + ''.join(f'{name} := {value}\n' for name, value in s1.FOX_SETTINGS[:9]))
+        rest = shown.index('TW_NO_HAPTICS := true\n')
+        hidden = shown[:rest] + '''\
+# The recovery has no battery data yet (the charger driver waits for a
+# coprocessor the recovery does not start), so show no level, not "-1%".
+TW_NO_BATT_PERCENT := true
+''' + shown[rest:]
+        for board in (hidden, shown):       # before this version, and with the battery level shown
+            self.assertIn(sha(board.encode()), s1.PRIOR['BoardConfig.mk'])
+            self.assertIn(sha((board + nine).encode()), s1.FOX_PRIOR['BoardConfig.mk'])
         earlier = shown[:shown.index('# TeamWin takes two storage settings')]
         self.assertTrue(s1.BOARD.endswith('TW_INCLUDE_RESETPROP := true\n'))
         self.assertIn(sha(earlier.encode()), s1.PRIOR['BoardConfig.mk'])
         earlier = shown[:shown.index('# The library reaches the image')]
         self.assertTrue(earlier.endswith('TW_INCLUDE_LIBRESETPROP := true\n'))
         self.assertIn(sha(earlier.encode()), s1.PRIOR['BoardConfig.mk'])
+
+    def test_the_table_of_the_previous_version_is_known(self):
+        rows = s1.FLAGS.splitlines(True)
+        self.assertTrue(rows[0].startswith('/metadata '))
+        earlier = ("# TeamWin's own table. Image targets of the running slot and the SD card.\n"
+                   '# The super partition is not an image target here.\n' + ''.join(rows[1:]))
+        for known in (s1.PRIOR, s1.FOX_PRIOR):
+            self.assertIn(sha(earlier.encode()), known['init/twrp.flags'])
+
+    def exchanges_go_in_and_out(self, patches):
+        before = {name: (self.tree / name).read_bytes() for name in patches}
+        code, text = self.go('apply')
+        self.assertEqual(code, 0, text)
+        for name, pairs in patches.items():
+            made = (self.tree / name).read_text()
+            rest = made
+            for old, new in pairs:
+                self.assertIn(new, made, name)
+                rest = rest.replace(new, '')
+            for old, new in pairs:
+                self.assertNotIn(old, rest, name)
+        self.assertIn('Already applied', self.go('apply')[1])
+        self.assertEqual(self.go('undo')[0], 0)
+        self.assertEqual({name: (self.tree / name).read_bytes() for name in patches}, before)
+        # A file that no longer has the lines stops it before anything is changed.
+        for name in patches:
+            (self.tree / name).write_bytes(b'// a revision without these lines\n')
+            code, text = self.go('apply')
+            self.assertEqual(code, 2, name)
+            self.assertIn('Nothing was changed', text)
+            self.assertEqual((self.device / 'device.mk').read_bytes(), self.old['device.mk'])
+            (self.tree / name).write_bytes(before[name])
+
+    def test_every_exchange_goes_in_and_out(self):
+        self.assertEqual(sorted(s1.PATCHES), sorted([
+            s1.FASTBOOT, s1.TEAMWIN, s1.MANAGER, s1.PARTITION, s1.INSTALL, s1.SCREEN, s1.STARTUP, s1.APP]))
+        self.exchanges_go_in_and_out(s1.PATCHES)
+
+    def test_undo_gives_back_the_revision_the_tree_has_now(self):
+        self.go('apply')
+        newer = {name: data + b'// a newer revision\n' for name, data in self.sources.items()}
+        newer[s1.TEAMWIN] = self.entry + b'// a newer revision\n'
+        for name, data in newer.items():                # as a sync of the tree leaves them
+            (self.tree / name).write_bytes(data)
+        (self.minui / 'truetype.cpp').write_text('// newer upstream\n')
+        code, text = self.go('apply')
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.go('undo')[0], 0)
+        for name, data in newer.items():
+            self.assertEqual((self.tree / name).read_bytes(), data, name)
+        self.assertEqual((self.minui / 'truetype.cpp').read_text(), '// newer upstream\n')
+        self.assertEqual((self.minui / 'graphics.cpp').read_text(), '// upstream graphics.cpp\n')
 
     def test_the_package_that_changes_nothing(self):
         import shutil
@@ -776,6 +1089,81 @@ class Tree(unittest.TestCase):
         self.assertIn('DIAGNOSTIC VARIANT', text)
         self.assertTrue((self.work / s1.DIAG_RESULT).is_file())
         self.assertFalse((self.work / s1.RESULT).exists())
+        # "check" without a name looks at the image that was built last, not at an older ordinary one.
+        (self.work / s1.RESULT).write_bytes(image(good_entries()))
+        code, text = self.go('check')
+        self.assertEqual(code, 0, text)
+        self.assertIn(s1.DIAG_RESULT, text)
+        self.go('apply')
+        self.assertIn(s1.RESULT, self.go('check')[1])
+
+    @unittest.skipUnless(shutil.which('git'), 'no git here')
+    def test_the_sources_of_an_image_are_written_down(self):
+        def git(folder, *args):
+            who = ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false']
+            done = subprocess.run(['git', *who, *args], cwd=folder, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+        heads = {}
+        odd = {'bootable/recovery/font.ttf': (b'\0one\n', b'\0two\n'),         # no text
+               'system/core/old words.txt': (b'caf\xe9 one\n', b'caf\xe9 two\n')}      # text, but not UTF-8
+        for name, (before, _) in odd.items():
+            (self.tree / name).write_bytes(before)
+        for name, address in (('bootable/recovery', 'https://me:secret@example.org/recovery'),
+                              ('system/core', 'https://example.org/core')):
+            folder = self.tree / name
+            git(folder, 'init', '-q')
+            git(folder, 'remote', 'add', 'origin', address)
+            git(folder, 'add', '-A')
+            git(folder, 'commit', '-qm', 'x')
+            heads[name] = git(folder, 'rev-parse', 'HEAD')
+        (self.tree / '.repo').mkdir()
+        (self.tree / '.repo/project.list').write_text('system/core\nnot/there\n')
+        clean = {str(p.relative_to(self.tree)): p.read_bytes()
+                 for p in self.tree.rglob('*') if p.is_file() and '.git/' not in str(p)}
+        self.go('apply')
+        (self.tree / 'bootable/recovery/own_edit.mk').write_text('theirs := 1\n')
+        for name, (_, after) in odd.items():
+            (self.tree / name).write_bytes(after)
+        (self.tree / s1.DEVICE / 'somebody.bin').write_bytes(b'\0not for others\0')
+        (self.tree / s1.DEVICE / '.git').mkdir()        # the folder of this phone can be a clone as well
+        (self.tree / s1.DEVICE / '.git/config').write_text('not for others\n')
+        code, text = self.build_with(good_entries())
+        self.assertEqual(code, 0, text)
+        listing = (self.work / (s1.RESULT + s1.SOURCES)).read_text()
+        self.assertIn(f'\n# image {sha((self.work / s1.RESULT).read_bytes())}\n', listing)
+        self.assertEqual([line for line in listing.splitlines() if not line.startswith('#')], [
+            f'bootable/recovery https://example.org/recovery {heads["bootable/recovery"]}',
+            f'system/core https://example.org/core {heads["system/core"]}'])
+        self.assertNotIn('secret', listing)
+        self.assertNotIn(str(self.tree), listing)
+        # The patch makes the changed tree out of the revisions in the list.
+        fresh = Path(self.temp.name) / 'fresh'
+        patch = self.work / (s1.RESULT + s1.CHANGES)
+        self.assertNotIn(b'not for others', patch.read_bytes())
+        self.assertIn(f'\n# not in the patch, because it is no text: {s1.DEVICE}/somebody.bin\n', listing)
+        self.assertIn('1 new files are no text and not in the patch', text)
+        for name in heads:
+            (fresh / name).mkdir(parents=True)
+            for source in git(self.tree / name, 'ls-files').splitlines():
+                (fresh / name / source).parent.mkdir(parents=True, exist_ok=True)
+                (fresh / name / source).write_bytes(clean[f'{name}/{source}'])
+        git(fresh, 'init', '-q')
+        git(fresh, 'apply', str(patch))
+        for name in [*s1.PATCHES, s1.SPLASH, 'bootable/recovery/own_edit.mk', *(s1.MINUI + '/' + n for n in s1.DISPLAY),
+                     *(s1.DEVICE + '/' + n for n in s1.NEW), s1.DEVICE + '/twrp_pdx256.mk', *odd]:
+            self.assertEqual((fresh / name).read_bytes(), (self.tree / name).read_bytes(), name)
+        code, text = self.go('sources')         # the same without a build
+        self.assertEqual(code, 0, text)
+        self.assertNotIn('names your home folder', text)    # though device.mk names $(...)/root/...
+        self.assertEqual((self.work / ('tree' + s1.CHANGES)).read_bytes(), patch.read_bytes())
+        listing = (self.work / ('tree' + s1.SOURCES)).read_text()
+        self.assertIn('\n# recovery twrp, as the tree is now\n', listing)
+        self.assertNotIn('image ', listing)
+        (self.tree / 'bootable/recovery/own_edit.mk').write_text(f'theirs := {Path.home()}/x\n')
+        git(self.tree / 'system/core', 'remote', 'set-url', 'origin', f'{Path.home()}/mirror/core')
+        self.assertIn('names your home folder', self.go('sources')[1])
+        self.assertIn('system/core ~/mirror/core ', (self.work / ('tree' + s1.SOURCES)).read_text())
 
     def test_image_and_tree_must_be_the_same_variant(self):
         # A stale ordinary image while the tree asks for the variant, and the reverse.
@@ -827,6 +1215,17 @@ class Tree(unittest.TestCase):
                          f'{out}|{out}|{self.tree}|true')
         self.assertTrue(out.is_absolute())
         self.assertEqual((self.work / s1.RESULT).read_bytes(), source.read_bytes())
+        # The record of the sources is beside the image. Without it the image is as good, but nobody may publish it.
+        listing = (self.work / (s1.RESULT + s1.SOURCES)).read_text()
+        self.assertIn(f'\n# recovery twrp, build {s1.BUILD}\n# image {sha(source.read_bytes())}\n', listing)
+        def no_git(*args):
+            raise FileNotFoundError(2, 'No such file or directory', 'git')
+        self.addCleanup(setattr, s1, 'git', s1.git)
+        s1.git = no_git
+        code, text = self.go('build', '-j', '3')
+        self.assertEqual(code, 0, text)
+        self.assertIn('BUILD PASSED', text)
+        self.assertIn('NOTE: the sources were not written down', text)
 
     def test_failed_build_shows_the_error_log(self):
         self.go('apply')
@@ -878,15 +1277,18 @@ class Texts(unittest.TestCase):
         self.assertEqual(sum('logical' in row[4] for row in rows), 7)
         data = next(row for row in rows if row[1] == '/data')
         self.assertIn('keydirectory=/metadata/vold/metadata_encryption', data[4])
-        # v1 rows: every one names a device by-name or the card, and its flags.
+        # v1 rows: every one names a device by-name or the card, and its flags. TeamWin's
+        # reader of this file knows no comments.
         for line in s1.FLAGS.splitlines():
-            if line and line[0] != '#':
-                row = line.split()
-                self.assertTrue(row[0].startswith('/') and row[2].startswith('/dev/block/'), line)
-                flags = line[line.index('flags='):]
-                self.assertEqual(flags.count('"') % 2, 0, line)
-                self.assertNotIn(',', flags)
-        self.assertNotIn('super', s1.FLAGS.replace('super partition', ''))
+            row = line.split()
+            self.assertTrue(row[0].startswith('/') and row[2].startswith('/dev/block/'), line)
+            flags = line[line.index('flags='):]
+            self.assertEqual(flags.count('"') % 2, 0, line)
+            self.assertNotIn(',', flags)
+        self.assertNotIn('super', s1.FLAGS)
+        # Metadata keeps the device of the first table and only leaves the page.
+        key = next(line.split() for line in s1.FLAGS.splitlines() if line.startswith('/metadata '))
+        self.assertEqual(key[1:], ['f2fs', next(row for row in rows if row[1] == '/metadata')[0], 'flags=wipeingui=0'])
 
     def test_screen_timer_is_not_switched_off(self):
         # With TW_NO_SCREEN_TIMEOUT the power key only shows the lock page.
@@ -931,7 +1333,13 @@ class Texts(unittest.TestCase):
                               ran.stdout)
 
     def test_start_script_and_slot_service_texts(self):
-        self.assertTrue(s1.START_RC.endswith(s1.LOADER_RC + s1.CPU_RC))
+        self.assertEqual(s1.START_RC, s1.ENFORCE_RC + s1.STORAGE_RC + s1.LOADER_RC + s1.CPU_RC)
+        # The wait has to be over before the recovery starts ("on boot"), and it must not name
+        # the link that init.recovery.qcom.rc makes later: that would cost the full time.
+        block = s1.STORAGE_RC.split('on fs\n')
+        self.assertEqual(block[1].splitlines(),
+                         ['    wait /dev/block/by-name/super 10', '    wait /dev/block/by-name/userdata 10'])
+        self.assertNotIn('bootdevice', s1.START_RC)
         self.assertIn('/system/bin/pdx256-cpu.sh', s1.CPU_RC)
         self.assertIn('init/pdx256-cpu.sh:$(TARGET_COPY_OUT_RECOVERY)/root/system/bin/pdx256-cpu.sh \\\n',
                       s1.DEVICE_MK)
@@ -1005,6 +1413,35 @@ class Texts(unittest.TestCase):
                 self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, '', ''), shell)
         self.assertIn('PAUSES=${PDX256_PAUSES:-0 2 5 10 20}', s1.CPU_SH)
 
+    def test_the_exchanged_lines_against_stand_ins(self):
+        compiler = shutil.which('g++') or shutil.which('clang++')
+        if not compiler:
+            self.skipTest('no C++ compiler here')
+        results = {}
+        for label in ('old', 'new'):
+            pick = lambda old, new: old if label == 'old' else new
+            source = LINES_HARNESS.replace('@SLOT@', pick(s1.SLOT_OLD, s1.SLOT_NEW)).replace(
+                '@CASE@', pick(s1.CASE_OLD, s1.CASE_NEW)).replace('@INSTALL@', pick(s1.INSTALL_OLD, s1.INSTALL_NEW)).replace(
+                '@SCREEN@', pick(s1.SCREEN_OLD, s1.SCREEN_NEW)).replace('@APP@', pick(s1.APP_OLD, s1.APP_NEW)).replace(
+                '@WIPE@', pick(s1.WIPE_OLD, s1.WIPE_NEW)).replace('@SUPER@', pick(s1.SUPER_OLD, s1.SUPER_NEW)).replace(
+                '@REPACK@', pick(s1.FOX_REPACK_OLD, s1.FOX_REPACK_NEW))
+            with tempfile.TemporaryDirectory() as temp:
+                (Path(temp) / 'lines.cpp').write_text(source)
+                made = subprocess.run([compiler, '-std=c++17', '-Wall', '-Werror', '-o', temp + '/lines', temp + '/lines.cpp'],
+                                      capture_output=True, text=True)
+                self.assertEqual(made.returncode, 0, made.stderr)
+                ran = subprocess.run([temp + '/lines'], capture_output=True, text=True)
+                results[label] = dict(line.split(': ', 1) for line in ran.stdout.splitlines())
+        want = {'old': dict(slot='A', accepted='A', vendor_missing='0', vendor_no='0', vendor_yes='1', payload='engine ran',
+                            busy='dark', idle='dark', switched_off='dark', app='1', request='wipe data', super='1', repack_0='0',
+                            repack_1='1'),
+                # The slot stays, unless the service accepts. Vendor's own "no" still counts. The screen
+                # stays on only while something runs, and never against the power key.
+                'new': dict(slot='B', accepted='A', vendor_missing='1', vendor_no='0', vendor_yes='1', payload='refused',
+                            busy='lit', idle='dark', switched_off='dark', app='2', request='format data', super='0', repack_0='0',
+                            repack_1='0')}
+        self.assertEqual(results, want)
+
     def test_slot_service_against_stand_ins(self):
         import shutil
         import subprocess
@@ -1045,6 +1482,7 @@ class Fox(unittest.TestCase):
     """The same commands on a stand-in for the OrangeFox tree."""
     restore = Tree.restore
     go = Tree.go
+    exchanges_go_in_and_out = Tree.exchanges_go_in_and_out
 
     def setUp(self):
         Tree.setUp(self)        # the stand-in tree, without TeamWin's tests
@@ -1054,6 +1492,8 @@ class Fox(unittest.TestCase):
                       'static void process_fastbootd_mode() {\n\t\tLOGINFO("starting fastboot\\n");\n\n'
                       + s1.FOX_ENTRY_OLD + '\n\t\tgui_msg("fastboot");\n}\n').encode()
         (self.tree / s1.TEAMWIN).write_bytes(self.entry)
+        (self.tree / s1.FOX_DATA).write_text('void defaults() {\n\tif (magiskboot)\n' + s1.FOX_REPACK_OLD + '\telse\n'
+                                             + s1.FOX_REPACK_OLD.replace('"1"', '"0"') + '}\n')
         self.sizes = {}
         for name in s1.FOX_SIZE_FILES:
             body = f'// {name}\nvoid make() {{\n\t{s1.FOX_SIZE_OLD}\n\tsurface->width = w;\n}}\n'.encode()
@@ -1086,8 +1526,9 @@ class Fox(unittest.TestCase):
         self.assertIn('Stage 1 is applied.', self.go('state')[1])
         board = (self.device / 'BoardConfig.mk').read_text()
         self.assertTrue(board.startswith(s1.BOARD))
-        self.assertTrue(board.endswith('OF_DONT_PATCH_ON_FRESH_INSTALLATION := 1\n'))
-        self.assertEqual(board.count('FOX_'), 6)
+        for name, value in s1.FOX_SETTINGS:
+            self.assertEqual(board.count(f'\n{name} := {value}\n'), 1)
+        self.assertEqual(len(board.splitlines()), len(s1.BOARD.splitlines()) + 2 + len(s1.FOX_SETTINGS))
         self.assertEqual((self.device / 'device.mk').read_text(), s1.DEVICE_MK)
         self.assertEqual((self.minui / s1.FOX_RES).read_bytes(),
                          self.port[s1.FOX_RES] + s1.FOX_RES_ADD.encode())
@@ -1119,6 +1560,27 @@ class Fox(unittest.TestCase):
         self.assertIn('Already applied', self.go('apply')[1])
         code, text = self.go('undo')
         self.assertEqual(code, 0, text)
+        self.assertEqual(self.listing(), self.before)
+
+    def test_every_exchange_goes_in_and_out(self):
+        self.exchanges_go_in_and_out(s1.orangefox()['PATCHES'])
+
+    def test_a_tree_of_the_previous_tool_version_is_brought_up(self):
+        self.go('apply')
+        flags = s1.FLAGS.splitlines(True)
+        earlier = {'init/pdx256-start.rc': s1.START_RC.replace(s1.STORAGE_RC, ''),
+                   'init/twrp.flags': "# TeamWin's own table. Image targets of the running slot and the SD card.\n"
+                                      '# The super partition is not an image target here.\n' + ''.join(flags[1:])}
+        for name, text in earlier.items():
+            (self.device / name).write_text(text)
+        for name in s1.SHARED:
+            if name != s1.FASTBOOT:
+                (self.tree / name).write_bytes(self.sources[name])
+        self.assertIn('not applied', self.go('state')[1])
+        code, text = self.go('apply')
+        self.assertEqual(code, 0, text)         # without --force
+        self.assertEqual((self.device / 'init/pdx256-start.rc').read_text(), s1.START_RC)
+        self.assertEqual(self.go('undo')[0], 0)
         self.assertEqual(self.listing(), self.before)
 
     def test_an_unknown_board_file_stops_apply(self):
@@ -1184,9 +1646,15 @@ class Fox(unittest.TestCase):
     def test_the_names_for_this_tree(self):
         fox = s1.orangefox()
         self.assertEqual(fox['ENV_EXTRA']['FOX_BUILD_DEVICE'], 'pdx256')
-        self.assertEqual(len(fox['ENV_EXTRA']), 9)
+        self.assertEqual(len(fox['ENV_EXTRA']), 13)
+        # The other slot's recovery is left alone, an erase request is a format, no page without its file.
+        for name in ('OF_NO_REFLASH_CURRENT_ORANGEFOX', 'OF_VAB_ORS_WIPE_DATA_IS_FORMAT', 'FOX_DELETE_MAGISK_ADDON'):
+            self.assertEqual(fox['ENV_EXTRA'][name], '1')
+        self.assertEqual(fox['ENV_EXTRA']['FOX_VIRTUAL_AB_DEVICE'], '1')      # the second one needs it
+        self.assertTrue(fox['ENV_EXTRA']['FOX_MAINTAINER_PATCH_VERSION'].isdecimal())    # OrangeFox takes nothing else
         self.assertEqual(sorted(fox['PATCHES']),
-                         sorted((s1.FASTBOOT, s1.TEAMWIN) + s1.FOX_SIZE_FILES + tuple(s1.FOX_RAND)))
+                         sorted((*s1.SHARED, s1.TEAMWIN, s1.FOX_DATA) + s1.FOX_SIZE_FILES + tuple(s1.FOX_RAND)))
+        self.assertEqual(sorted(s1.SHARED), sorted((s1.FASTBOOT, s1.MANAGER, s1.PARTITION, s1.INSTALL, s1.SCREEN)))
         for pairs in s1.FOX_RAND.values():
             for old, new in pairs:
                 self.assertNotIn(old, new)
