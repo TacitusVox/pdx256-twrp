@@ -195,4 +195,4 @@ python3 -I test_release_pkg.py
 ```
 
 Both end with `OK`. They work on stand-in trees and files and need neither a phone nor an Android tree. Some are skipped without a
-C++ compiler or Python's `lz4` module, and those that need a file of the LineageOS repository are skipped here.
+C++ compiler or Python's `lz4` module, and two are always skipped here because they need a tool that this repository does not have.
