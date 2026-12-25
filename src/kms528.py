@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""PDX256 CPU paint path for the pinned TWRP portrait build.
+"""TeamWin's drawing for the Xperia 1 VII without pixelflinger.
 
-Keep KMS, PNG decoding, FreeType, widget logic and the native surfaces. Remove
-code generation from the live drawing path. No changes to Android permissions.
+Pixelflinger makes machine code while it draws. Here the processor draws with
+ordinary code. The way to the display (kms526.py), the reading of PNG pictures
+and fonts, and the pages of the recovery stay as they are.
 """
 import hashlib
 import kms526 as base

@@ -1,63 +1,181 @@
-# Stage 1: TeamWin and OrangeFox that start from `recovery_b`
+# Stage 1: building TWRP and OrangeFox for the Xperia 1 VII
 
-One tool, [recovery_stage1.py](recovery_stage1.py), turns a stock TeamWin 14.1 or OrangeFox `fox_14.1` tree with this project's device folder into a recovery image that starts on the XQ-FS72 from its dedicated recovery partition. It finds out by itself which of the two trees it is in. **Experimental: one phone, one firmware, no decryption of the internal storage.**
+This folder turns an ordinary TeamWin tree (`android-14.1`) or an ordinary OrangeFox tree (`fox_14.1`) into a recovery image
+for the Sony Xperia 1 VII XQ-FS72 (pdx256). The images on the [Releases page](https://github.com/TacitusVox/pdx256-twrp/releases)
+were made this way. If you only want to use one, read [the front page](../../README.md) instead.
 
-The image has no kernel. It runs on the boot images of its slot, and was only run on a slot that holds this project's LineageOS build (kernel 6.6.127). It was not run on Sony's boot images.
+"Stage 1" means: the recovery starts, draws, writes and formats. It does not decrypt the internal storage and does not switch
+slots.
 
-## Results on the handset, 23 December 2026
+| File | What it is for |
+| --- | --- |
+| [device/sony/pdx256](device/sony/pdx256/) | The three device files that have to be in the tree. The tool writes the others. |
+| [teamwin-local.patch](teamwin-local.patch) | Three small changes to TeamWin's sources that the tool does not make |
+| [local_manifests/guava.xml](local_manifests/guava.xml) | One project that TeamWin's manifest leaves out |
+| [recovery_stage1.py](recovery_stage1.py) | The tool: puts in the device files and the source changes, builds, checks, takes back |
+| [../../src](../../src/) | Makes the four display files from TeamWin's sources |
+| [SOURCES.md](SOURCES.md), [revisions](revisions/) | What the published images were built from, and the licences |
+| [NOTES.md](NOTES.md) | What was found out about this phone and why each change is there |
+| [release_pkg.py](release_pkg.py) | Packs an image into a zip with flash scripts, sums and a README |
 
-| | TeamWin 3.7.1 | OrangeFox R12.0 |
-| --- | --- | --- |
-| Starts, screen, touch | yes | yes |
-| Screen off and on | yes | not tested |
-| ADB | yes | yes |
-| SD card (exFAT) | yes | yes |
-| Fastboot mode: reads, writes, logical partitions | yes | reads and writes |
-| Install a zip from the menu, ADB sideload | yes | not tested |
-| Format Data, and Android starts on the result | yes | not tested |
-| Decryption of `/data` | no | no |
-| Battery level, clock | no | no |
-| Slot switching, A/B ROM zips from recovery | no | no |
-| MTP, USB storage | no | no |
+## What you need
 
-The board sensors read 20–30 °C higher in recovery than in Android, so the build limits the processor to 1.5 GHz. The cause is open.
+- Linux on x86-64 and an ordinary user. The tool does not build as root.
+- [What an Android build needs](https://source.android.com/docs/setup/start/requirements), and `git`, `patch`, Python 3.11 or
+  later and Google's [repo](https://gerrit.googlesource.com/git-repo) tool.
+- Disk space. The scripts used here asked for 85 GiB before the download of a tree and 20 GiB before a build. That was a safe
+  margin, not a measured need.
+- **No file of Sony's firmware.** The image takes nothing from it. The kernel and its modules come from the boot images of the
+  slot it is started from. What you need from your own phone is a copy of its present recovery, as the way back. The
+  [front page](../../README.md#save-the-present-recovery) says how to get it. If you like, the tool can also read that image and
+  list how Sony's recovery starts USB and the display (`facts --stock FILE`).
 
-## What the tool changes
+The steps below follow what was done on one computer in December 2026. The TWRP steps were tried again on a stand-in tree, without
+the download and without compiling. The OrangeFox steps were only read again. Nobody has yet gone through either of them from an
+empty folder to a finished image. If you do, please report where they stop.
 
-Every change is in the tool as text, with the SHA-256 of the file it expects before and after. `apply` refuses a tree it does not recognise and `undo` puts the saved files back byte for byte.
+## 1. This repository and the display files
 
-- Device files: board file, `device.mk`, the two `init.recovery.*.rc`, a start-up script that limits the processor, and the storage settings of the vendor partition through `libresetprop`.
-- Display: the KMS port of [the earlier work](../../src/kms526.py), plus a black frame when the screen is switched off.
-- Start-up: SELinux enforcement off at `early-init` (the vendor's policy is not in the image), the bootstrap linker path, `task_profiles.json` for the log service.
-- Fastboot mode: logical partitions of both slots are released on entry so that `super` can be read and resized; the slot service is read-only; battery variables answer with a plain text instead of hanging.
-- OrangeFox only: its nine build settings, a pixel-format function its pinned display code lacks, three `sizeof` corrections in the theme code, prototypes for two functions of the bundled AES library, and a settings file for its packaging script.
+Everything goes into one folder, here `~/pdx256`.
 
-## Build
+```bash
+mkdir -p ~/pdx256 && cd ~/pdx256
+git clone https://github.com/TacitusVox/pdx256-twrp
+git clone https://github.com/TeamWin/android_bootable_recovery teamwin-recovery
+git -C teamwin-recovery checkout 426b747737e7ce9e9e17da5b4d2ba883f296aec7
+python3 -I pdx256-twrp/src/export_kms535.py teamwin-recovery display
+```
 
-Linux, the synced tree (`~/xperia-265/twrp-14.1` or an OrangeFox tree named with `--tree`), about 20 GiB free.
+The last command prints four SHA-256 sums and `Wrote 4 files`. Both recoveries use these files, OrangeFox too.
 
-~~~bash
-python3 -I recovery_stage1.py facts      # reads only: what the tree holds
-python3 -I recovery_stage1.py apply
-python3 -I recovery_stage1.py build      # ends with 25 checks of the image
-python3 -I recovery_stage1.py undo       # the tree as it was
-~~~
+The next steps use two small helpers. Enter them once in every new terminal:
 
-Write the image with `fastboot flash recovery_b <image>` from the bootloader's fastboot mode. [release_pkg.py](release_pkg.py) packs an image with flash scripts and a README that lists what was tested:
+```bash
+s1() { python3 -I ~/pdx256/pdx256-twrp/bringup/stage1/recovery_stage1.py "$@"; }
 
-~~~bash
-python3 -I release_pkg.py recovery <image> --name twrp
-~~~
+revisions() {   # go to the commits of a list, in the tree of the present folder
+  local folder url commit rest
+  while read -r folder url commit rest; do
+    case $folder in ''|'#'*) continue ;; esac
+    [ "$(git -C "$folder" rev-parse HEAD)" = "$commit" ] && continue
+    echo "$folder goes to $commit"
+    git -C "$folder" cat-file -e "$commit^{commit}" 2>/dev/null ||
+      git -C "$folder" fetch --depth 1 "$url" "$commit" || continue
+    git -C "$folder" checkout --detach "$commit"
+  done < "$1"
+}
+```
+
+## 2a. TWRP
+
+Download the tree:
+
+```bash
+mkdir -p ~/pdx256/twrp-14.1 && cd ~/pdx256/twrp-14.1
+repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-14.1
+repo sync -c -j4
+mkdir -p .repo/local_manifests
+cp ~/pdx256/pdx256-twrp/bringup/stage1/local_manifests/guava.xml .repo/local_manifests/
+repo sync -c -j1 platform/external/guava
+```
+
+Thirty of its projects follow a branch and may have moved on. This goes to the commits in the list and prints nothing if all of
+them are there already:
+
+```bash
+revisions ~/pdx256/pdx256-twrp/bringup/stage1/revisions/teamwin.txt
+```
+
+Bring in the device files and the patch, then let the tool do the rest:
+
+```bash
+mkdir -p device/sony
+cp -r ~/pdx256/pdx256-twrp/bringup/stage1/device/sony/pdx256 device/sony/
+git -C bootable/recovery apply ~/pdx256/pdx256-twrp/bringup/stage1/teamwin-local.patch
+s1 apply --tree ~/pdx256/twrp-14.1 --display ~/pdx256/display/minuitwrp
+s1 build --tree ~/pdx256/twrp-14.1
+```
+
+The result is `~/pdx256/pdx256-recovery-s1/twrp-s1-recovery.img`.
+
+## 2b. OrangeFox
+
+OrangeFox has a script of its own that downloads the tree and changes parts of it. The version used here:
+
+```bash
+cd ~/pdx256
+git clone https://gitlab.com/OrangeFox/sync.git orangefox-sync
+cd orangefox-sync
+git checkout d13bd8f021bb3c5223fc354e9e623dd01619f380
+bash orangefox_sync.sh --branch 14.1 --ssh 0 --path ~/pdx256/orangefox-14.1
+```
+
+Go to the commits of the list. The script has changed files in `build/make`, `system/core` and `vendor/twrp`. If git refuses to
+leave a commit there, put the changes aside with `git stash`, run `revisions` again and take them back with `git stash pop`.
+
+```bash
+cd ~/pdx256/orangefox-14.1
+revisions ~/pdx256/pdx256-twrp/bringup/stage1/revisions/orangefox.txt
+```
+
+Then the device files and the tool. `teamwin-local.patch` is not for this tree.
+
+```bash
+mkdir -p device/sony
+cp -r ~/pdx256/pdx256-twrp/bringup/stage1/device/sony/pdx256 device/sony/
+s1 apply --tree ~/pdx256/orangefox-14.1 --display ~/pdx256/display/minuitwrp
+s1 build --tree ~/pdx256/orangefox-14.1
+```
+
+The result is `~/pdx256/pdx256-fox-s1/fox-s1-recovery.img`.
+
+OrangeFox's sources bring fonts with licences of their own (`bootable/recovery/gui/theme/common/fonts`). Look at them before you
+publish an image.
+
+## The tool
+
+It finds out by itself which of the two trees it is in.
+
+| Command | What it does |
+| --- | --- |
+| `facts` | Reads only. Writes a report about the tree. |
+| `apply` | Saves every file it replaces, then puts in the new ones. It stops before the first change if it does not know the tree. |
+| `build` | Builds the image and checks what is inside. It ends with `BUILD PASSED` or names what is wrong. |
+| `check IMAGE` | Checks an image again. For OrangeFox name the tree as well, with `--tree`. |
+| `state` | Shows for every file whether the original or the new one is in the tree. |
+| `undo` | Puts the saved files back. |
+| `testzip` | Writes a small zip that changes nothing, for a first try of Install and ADB sideload. |
+
+Give `--tree FOLDER` with every command, as in the steps above. Without it the tool looks in `~/xperia-265/twrp-14.1`.
+`python3 -I recovery_stage1.py --help` lists the options. Every change that the tool makes stands in it as text, with a comment
+that gives the reason. In short:
+
+- **Device files:** the board file, the partition tables, start-up scripts, a slot service that only reads.
+- **Display:** the drawing goes through DRM/KMS on `/dev/dri/card0`, and the screen turns black when it is switched off.
+- **Start-up:** SELinux enforcement is off, the processor is limited to 1.5 GHz, the log service gets the file it needs.
+- **Fastboot mode:** the logical partitions of both slots are released when it starts, and missing battery data no longer stops
+  `getvar all`.
+- **Format Data** switches case folding on, as the phone's vendor partition asks.
+- **OrangeFox:** its build settings, and a few corrections that its theme code and a library need for this display port and this
+  compiler.
+
+[NOTES.md](NOTES.md) has the reasons.
+
+## Before you write your image to a phone
+
+Read [the front page](../../README.md), above all "Never do these". Make the first start with the keys, and have the old recovery
+ready on the computer. An image from another tree or another day is a new image: what was tried with the published ones says
+little about it.
+
+`release_pkg.py` packs an image for other people. `python3 -I release_pkg.py recovery --help` lists the options. Compare the
+README that it writes with the front page before you hand the zip to anybody.
 
 ## Tests
 
-~~~bash
+```bash
 python3 -I test_recovery_stage1.py
 python3 -I test_release_pkg.py
-~~~
+```
 
-55 and 7 tests on stand-in trees and files. No phone and no Android tree is needed. Two tests compile the small C++ files beside them and are skipped without a compiler. Four tests of the packing tool need a file of the LineageOS repository and are skipped here.
-
-[NOTES.md](NOTES.md) is the engineering record of every run on the phone, in order, including what failed.
-
-Device files are Apache-2.0. The changes to TeamWin and OrangeFox sources are GPL-3.0, as in the parent folder.
+Both end with `OK`. They work on stand-in trees and files and need neither a phone nor an Android tree. Some are skipped without a
+C++ compiler or Python's `lz4` module, and those that need a file of the LineageOS repository are skipped here.
