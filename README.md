@@ -55,6 +55,7 @@ hours older than the published image.
 | SD card (exFAT) | works | works |
 | Fastboot mode of the recovery | reads; wrote single partitions and a whole LineageOS | reads; wrote one recovery image |
 | Installing a zip from the menu, ADB sideload | works with a test zip that writes nothing. No ROM yet | not tried |
+| Writing an image from the menu (Install Image) | not tried | not tried |
 | Format Data | works, done twice. LineageOS started afterwards | not tried |
 | Backup and restore | not tried | not tried |
 
