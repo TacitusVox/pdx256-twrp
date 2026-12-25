@@ -251,6 +251,31 @@ class Case(unittest.TestCase):
         self.assertIn('does not match SHA256SUMS', run.stdout)
         self.assertEqual((self.root / 'calls').read_text(), '')
 
+    def test_recovery_script_and_a_phone_that_still_waits_for_the_rest_of_an_image(self):
+        """It is listed and does not answer. After a pulled cable it answers once, with the old error."""
+        self.pack()
+        top = self.unpack()
+        quick, left, calls = self.root / 'quick', self.root / 'left', self.root / 'calls'
+        quick.mkdir()
+        for name, text in (('sleep', 'exec /bin/sleep 0.02'), ('fastboot', """[ "$1" != devices ] || { printf '0123456789\\t fastboot\\n'; exit; }
+[ "$1" = getvar ] || echo "$@" >> "%s"
+n=$(cat "%s")
+[ "$n" -gt 0 ] || exec /bin/sleep 300
+echo $((n - 1)) > "%s"
+echo "getvar:$2 FAILED (remote: 'Couldn't download data')" >&2
+exit 1""" % (calls, left, left))):
+            (quick / name).write_text('#!/bin/sh\n%s\n' % text)
+            (quick / name).chmod(0o755)
+        for answers in 0, 1:
+            calls.write_text('')
+            left.write_text(str(answers))
+            run = subprocess.run([shutil.which('bash'), str(top / 'flash-recovery.sh'), 'b'], capture_output=True, text=True,
+                                 env=dict(os.environ, PATH='%s:%s' % (quick, os.environ['PATH'])), timeout=20)
+            self.assertEqual((run.returncode, calls.read_text()), (1, ''), run.stdout)
+            self.assertIn('does not answer. That is so after a transfer that was cut off. Start the fastboot mode of the phone '
+                          'again.', run.stdout)
+            self.assertIn('Nothing was written.', run.stdout)
+
     def test_recovery_must_be_version_4_without_a_kernel_and_signed(self):
         for data in (recovery_image(version=2), recovery_image(kernel=4096), b'x' * 12288, recovery_image(footer=b''),
                      recovery_image(8192), recovery_image(16384)):
@@ -294,6 +319,8 @@ class Case(unittest.TestCase):
         (self.base / 'vendor_b.img').write_bytes(self.images['vendor'])
         (self.over / 'manifest.json').write_text(json.dumps(dict(base=dict(folder='pdx256-gapps-b-other', images={}))))
         stops('was built from')
+        (self.over / 'manifest.json').write_text(json.dumps(dict(format='another kind of set')))
+        stops('is no folder of b_sign_app.py')
 
 
 if __name__ == '__main__':

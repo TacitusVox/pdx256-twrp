@@ -27,6 +27,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+EDITION = 2     # the tools for the LineageOS zip ask for it, so that a copy from an older bundle is noticed
 HOME = Path.home()
 ROOT = HOME / 'xperia-265'
 RECOVERY_BYTES = 104857600
@@ -239,6 +240,7 @@ RECOVERY_SH = r'''#!/usr/bin/env bash
 set -u
 cd "$(dirname "$0")" || exit 1
 FB=${FASTBOOT:-fastboot}
+again="Start the fastboot mode of the phone again. Blue LED: phone off, hold volume up, plug in the cable. TWRP and OrangeFox: Enable ADB, then Enable Fastboot. Then run this again."
 stop() { echo "STOP | $1"; exit 1; }
 seen() {
  command -v "$FB" > /dev/null || stop "there is no program '$FB' here. Install Android's platform tools, or name yours: FASTBOOT=/path/to/fastboot bash flash-recovery.sh"
@@ -249,11 +251,23 @@ seen() {
  *$'\n'*) stop "more than one phone is connected. Leave only the one that is meant." ;;
  esac
 }
+# After a transfer that was cut off, the phone does not answer. If the cable was pulled as well, it answers once more with
+# the old error and then never again: hence two questions. The same as in flash-b.sh.
+answers() {
+ for n in 1 2; do
+  "$FB" getvar current-slot > /dev/null 2>&1 & ask=$!
+  for ((t = 0; t < 40; t++)); do kill -0 $ask 2> /dev/null || continue 2; sleep 0.2; done
+  kill $ask
+  wait $ask 2> /dev/null
+  return 1
+ done
+}
 if command -v sha256sum > /dev/null; then sums() { sha256sum "$@"; }
 elif command -v shasum > /dev/null; then sums() { shasum -a 256 "$@"; }
 else stop "this computer has no program for SHA-256 sums. Nothing was written."; fi
 sums -c SHA256SUMS > /dev/null 2>&1 || stop "recovery.img does not match SHA256SUMS. Unpack the zip again."
 seen
+answers || stop "the phone is connected and does not answer. That is so after a transfer that was cut off. $again Nothing was written."
 now=$("$FB" getvar current-slot 2>&1 | tr -d '\r' | sed -n 's/^\((bootloader) \)\{0,1\}current-slot: *_\{0,1\}//p' | head -n 1)
 slot=${1:-$now}
 case "$slot" in
@@ -280,7 +294,7 @@ if not "%1"=="a" if not "%1"=="b" (
   exit /b 2
 )
 fastboot flash recovery_%1 "%~dp0recovery.img"
-if errorlevel 1 (
+if not "%errorlevel%"=="0" (
   echo STOP: writing recovery_%1 failed.
   exit /b 1
 )
@@ -326,6 +340,7 @@ def lineage_set(base, over):
         osums = read_sums(over)
         report = json.loads(plain_file(over / 'manifest.json', 'the record of the second folder').read_text())
         started = report.get('base', {})
+        need(started.get('folder'), '%s is no folder of b_sign_app.py' % over.name)
         need(started.get('folder') == base.name,
              '%s was built from %s, not from %s' % (over.name, started.get('folder'), base.name))
         for name, value in started.get('images', {}).items():
