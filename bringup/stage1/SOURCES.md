@@ -69,17 +69,14 @@ is the same.
 The texts are in the root of this repository: [GPL 2](../../COPYING-GPL-2), [GPL 3](../../COPYING-GPL-3),
 [Apache 2.0](../../LICENSE-Apache-2.0).
 
-**In this repository**
+**In this repository** everything is under **Apache 2.0**, the pages too, except:
 
 | Files | Licence |
 | --- | --- |
-| [device/](device/) without the start file below, [recovery_stage1.py](recovery_stage1.py), its test, the two `*_harness.cpp` files | Apache 2.0 |
 | [init.recovery.qcom.rc](device/sony/pdx256/init/init.recovery.qcom.rc) | BSD 3-clause, from a file of The Linux Foundation. The text is in it. The images were built before it was added |
-| The text in [recovery_stage1.py](recovery_stage1.py) that goes into sources of TeamWin and OrangeFox | GPL 3 or later, like those sources |
+| The text in [recovery_stage1.py](recovery_stage1.py) that goes into sources of TeamWin and OrangeFox | that of the changed files: mostly GPL 3 or later, but Apache 2.0 for `variables.cpp`, `graphics_drm.cpp` and `minuitwrp/resources.cpp`, and public domain for `rand.c` and `rand.h` |
 | [teamwin-local.patch](teamwin-local.patch) | that of the changed files |
-| [../../src/kms526.py](../../src/kms526.py), [../../src/native/graphics.cpp](../../src/native/graphics.cpp) | Apache 2.0 |
 | [../../src/kms528.py](../../src/kms528.py), [../../src/export_kms535.py](../../src/export_kms535.py) | GPL 3 or later |
-| [release_pkg.py](release_pkg.py) and its test | not named yet |
 
 **In the images.** The recovery itself is under GPL 3 or later. These programs in the images are under the GPL too, some under
 version 2, some under version 3. Their source is the folder in the tree at the revision above:

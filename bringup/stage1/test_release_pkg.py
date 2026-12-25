@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Tests for release_pkg.py on stand-in folders. No phone, no real images."""
 import hashlib
 import io

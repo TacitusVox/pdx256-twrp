@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: Apache-2.0 AND GPL-3.0-or-later
+# The text below that goes into sources of TeamWin and OrangeFox has the licence of the changed file, mostly GPL-3.0-or-later.
 """Stage 1 of a usable TeamWin recovery for the Xperia 1 VII (pdx256).
 
 The recovery tree on the PC was configured as a locked-down test build: no

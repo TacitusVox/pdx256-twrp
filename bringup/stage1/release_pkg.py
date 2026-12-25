@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Pack a recovery that was tested on the phone into a zip file for other people. PC only.
 
 It builds nothing, signs nothing, needs no passphrase and sends no phone command.
@@ -27,7 +28,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-EDITION = 2     # the tools for the LineageOS zip ask for it, so that a copy from an older bundle is noticed
+EDITION = 3     # the tools for the LineageOS zip ask for it, so that a copy from an older bundle is noticed
 HOME = Path.home()
 ROOT = HOME / 'xperia-265'
 RECOVERY_BYTES = 104857600
@@ -233,10 +234,12 @@ Sources and licences
 @MORE@  How to build it: https://github.com/TacitusVox/pdx256-twrp
   The recovery is under the GPL, version 3 or later. It contains programs under
   the GPL version 2, the GPL version 3, the Apache licence and others. These
-  three texts are here: COPYING-GPL-2, COPYING-GPL-3, LICENSE-Apache-2.0.
+  three texts are here: COPYING-GPL-2, COPYING-GPL-3, LICENSE-Apache-2.0. The
+  two flash scripts are under the Apache licence.
 '''
 
 RECOVERY_SH = r'''#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Writes recovery.img to the recovery partition of one slot.
 # Phone in the bootloader's fastboot mode (blue LED) or in a recovery's fastboot mode.
 set -u
@@ -285,6 +288,7 @@ echo "DONE     | First start: cable out, phone off, hold volume down and press p
 '''
 
 RECOVERY_BAT = '''@echo off
+rem SPDX-License-Identifier: Apache-2.0
 rem Writes recovery.img to the recovery partition of one slot: flash-recovery.bat a  or  b
 rem Compare the file with SHA256SUMS first:  certutil -hashfile recovery.img SHA256
 if "%1"=="" (
