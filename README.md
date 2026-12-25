@@ -32,7 +32,8 @@ A wrong step can cost all data on the phone or leave it without a working Androi
 
 - a phone with an unlocked bootloader and this project's LineageOS on it,
 - a computer with `adb` and `fastboot`, and a USB cable,
-- a copy of the recovery that is on the phone now. It is your way back: [Save the present recovery](#save-the-present-recovery).
+- a copy of the recovery that is on the phone now, or Sony's complete firmware. It is your way back:
+  [Save the present recovery](#save-the-present-recovery).
 
 ## Two terms
 
@@ -126,8 +127,9 @@ adb pull /sdcard/Download/recovery_b.img
 ```
 
 **Without root** Android does not let you read this partition. A recovery image of the installed firmware that you already have
-does as well. Sony's firmware packages hold the recovery only as a `.sin` file. Do not flash that file: fastboot would write
-it as it is, and that is not a recovery.
+does as well. If you have none, get Sony's complete firmware before you begin. It holds the recovery as a `.sin` file. Do not
+write that file with fastboot: fastboot would write it as it is, and that is not a recovery. Newflasher can write it, alone in
+a folder, as the README.txt of the LineageOS zip describes. Nobody has tried that on this phone.
 
 The file has to be 104857600 bytes long. Sony's recovery of firmware 71.1.A.2.265 has the SHA-256 sum below. Another sum means
 another firmware, or that the slot holds something else than Sony's recovery.
