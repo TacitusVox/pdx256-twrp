@@ -1,0 +1,35 @@
+# OrangeFox tree: the projects that follow a branch, after OrangeFox's download script has run.
+# folder, repository, commit, branch, date of the commit. How these were found: ../SOURCES.md
+bootable/recovery                              https://gitlab.com/OrangeFox/bootable/Recovery                                      1b01fbcbfa26fcc74443cfa78cc7bfd8b8bfdb77  fox_14.1          2026-12-11
+build/make                                     https://github.com/nebrassy/android_build                                           506df226dd003a364916b6b3ee1eb3bf9064f97f  android-14        2025-02-04
+build/soong                                    https://github.com/nebrassy/android_build_soong                                     e2019eccded351c937fc07d0993d3d4bd66fbe22  android-14        2025-02-05
+cts                                            https://github.com/nebrassy/android_cts                                             06e31e2f4ace8e0a112b15366545438e29f906b6  android-14        2025-02-09
+device/qcom/common                             https://github.com/TeamWin/android_device_qcom_common                               2cf934339972feb6f711e5ad182b82157269c7f3  android-12.1      2021-03-10
+device/qcom/twrp-common                        https://github.com/nebrassy/android_device_qcom_twrp-common                         a1ddf454a1e0db353360de3a84b0ab431164f7c1  android-14        2024-09-22
+external/bash                                  https://github.com/LineageOS/android_external_bash                                  e394fc5f5f254fd9b7a16306a84c19d9d9ae886f  lineage-21.0      2024-03-25
+external/icu                                   https://github.com/nebrassy/android_external_icu                                    ac1ccb521023c03a2dcc4b8be4dd4dc15d7224b4  android-14        2025-02-05
+external/libchrome                             https://github.com/nebrassy/android_external_libchrome                              2fe551e19b2b9c8ec647bfabd8da4a3cf048fa7c  android-14        2025-02-07
+external/libncurses                            https://github.com/LineageOS/android_external_libncurses                            0ad6497d4121ab2dc2fa8bf61f74cdfc897d58b5  lineage-21.0      2024-10-16
+external/libxml2                               https://github.com/nebrassy/android_external_libxml2                                ee09a0753c6c327d93f61bf70bc5e378d003d6e5  android-14        2025-02-05
+external/lptools                               https://github.com/phhusson/vendor_lptools                                          c8be7de57b80eab61a6f94ec86464a01fb9056f2  master            2023-02-25
+external/magisk-prebuilt                       https://github.com/TeamWin/external_magisk-prebuilt                                 1e91763f0e216c2a674d018811967e0837b27e0e  android-12.1      2024-01-21
+external/nano                                  https://github.com/LineageOS/android_external_nano                                  30d82ca6c13e675e9dea93bccd931daf1c8e9509  lineage-21.0      2024-10-16
+external/ntfs-3g                               https://github.com/LineageOS/android_external_ntfs-3g                               7471d6403640f1cd0878cc2c87279571a497bcb7  lineage-21.0      2022-10-03
+external/python3                               https://github.com/TeamWin/android_external_python3                                 f354c1f20ec9e8a44353acdf0f2d9151dfdeb860  android-12.1      2022-05-29
+external/se_omapi                              https://gitlab.com/OrangeFox/external/se_omapi                                      9ea6e4a9ecfe04ffb82767d7cbcab3e8dc6295af  fox_14.1          2025-11-13
+external/sqlite                                https://github.com/nebrassy/android_external_sqlite                                 c6a5d80ebdbbfbfe593a71de67d66caa3122cd4d  android-14        2025-02-05
+external/zstd                                  https://gitlab.com/OrangeFox/external/zstd                                          a375e4fc85612babf34c8221f825a86036175ac0  fox_14.1          2025-12-09
+hardware/interfaces                            https://github.com/nebrassy/android_hardware_interfaces                             a155fffda456a650c3b89c5d13092172446782a8  android-14        2025-02-05
+hardware/qcom-caf/bootctrl                     https://github.com/LineageOS/android_hardware_qcom_bootctrl                         581fb573e1e26168f7fd56f5ad84ce75d92fe623  lineage-21.0-caf  2023-10-24
+prebuilts/tools-lineage                        https://github.com/LineageOS/android_prebuilts_tools-lineage                        10b65c9a4181390c2258a8c4f947e31f649b6756  lineage-21.0      2024-09-29
+system/core                                    https://github.com/nebrassy/android_system_core                                     e0d64d1f938a62371189d65663bf59708538ee7d  android-14        2025-02-07
+system/extras                                  https://github.com/nebrassy/android_system_extras                                   a2dd28081e2113cd7cd64dc55feeb463b04c2fd3  android-14        2025-02-09
+system/libhidl                                 https://github.com/nebrassy/android_system_libhidl                                  ec0019a962dee742a63d3d276ba511af6b12c62f  android-14        2025-02-05
+system/security                                https://github.com/nebrassy/android_system_security                                 f231a6d15a637b8599e283cc12be4f4da02be531  android-14        2025-02-07
+system/update_engine                           https://gitlab.com/OrangeFox/system/update_engine                                   b349620d3e863365cb480db1dc1e4e7a5c19b637  fox_14.1          2026-11-24
+system/vold                                    https://gitlab.com/OrangeFox/system/vold                                            2e6a665f7defec3d8d95b7dc50c8d05786a7a612  fox_14.1          2026-12-12
+vendor/qcom/opensource/commonsys-intf/display  https://github.com/LineageOS/android_vendor_qcom_opensource_display-commonsys-intf  bfd8bbc7536d4a06cb4f541a70e029060a0c7e90  lineage-21.0      2024-11-04
+vendor/qcom/opensource/interfaces              https://github.com/LineageOS/android_vendor_qcom_opensource_interfaces              4ec046ad5f7402b07f673df1afe941e8466a9bb1  lineage-21.0      2024-11-04
+vendor/qcom/opensource/vibrator                https://github.com/LineageOS/android_vendor_qcom_opensource_vibrator                b8de11976adfc335a2c2981605a40a5e1062ea4a  lineage-21.0      2024-05-24
+vendor/recovery                                https://gitlab.com/OrangeFox/vendor/recovery                                        1998cfcaca9bb247ea20d587e565676faa281de9  main              2026-11-12
+vendor/twrp                                    https://github.com/nebrassy/android_vendor_twrp                                     c699fc6adfdeea786fd63626d8232a0f63dcc039  android-14        2025-02-07

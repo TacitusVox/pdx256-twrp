@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Build two in-memory overlays for the separate TeamWin PC experiment.
+"""TeamWin's graphics.cpp and graphics_drm.cpp for the display of the Xperia 1 VII.
 
-The upstream drawing API stays intact. A single persistent draw surface feeds
-the same two bounded KMS buffers used on the Xperia. No source files are edited
-by this module, no driver is opened by Python, and no hardware result is implied.
+TeamWin's drawing functions stay. They draw on one surface in memory, and
+graphics_drm.cpp shows that surface through two KMS buffers on /dev/dri/card0.
+Everything happens in memory, no source file is changed here. kms528.py goes on
+from this result; export_kms535.py writes the files.
 """
 import hashlib
 import re
 from pathlib import Path
-from gui_audit import _file
 
 GR = 'minuitwrp/graphics.cpp'
 DRM = 'minuitwrp/graphics_drm.cpp'
@@ -102,10 +102,9 @@ minui_backend* open_drm() { return &backend; }
 
 
 def _pinned(base, name, digest):
-    with _file(base, name, 1024*1024) as handle:
-        blob = handle.read(1024*1024+1)
+    blob = (Path(base) / name).read_bytes()
     if hashlib.sha256(blob).hexdigest() != digest:
-        raise ValueError('Unexpected KMS source '+name)
+        raise ValueError(f'{name} is not the version that these changes were written for')
     return blob.decode('utf-8')
 
 
