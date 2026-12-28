@@ -100,6 +100,11 @@ the running slot. Not tried on the phone yet.
   `project_quota`, `quota_ino`, `verity`. Android encrypts it at the first start.
 - Case folding is only switched on if the property `external_storage.casefold.enabled` is 1. The recovery takes it from the vendor
   partition with the library `libresetprop`. The library only comes into the image together with the program `resetprop`.
+- **For makers of zips: do not change `external_storage.casefold.enabled` or `external_storage.sdcardfs.enabled` with `setprop`
+  in the published recoveries.** The phone restarts. The library writes them past init, into one of init's two tables. When init
+  then has to change one, it does not find it in the other table (`/dev/__properties__/appcompat_override`) and crashes. This
+  happened on the phone with a LineageOS zip on 28 December 2026, and in a virtual phone with the files of both recoveries.
+  `resetprop -n NAME VALUE` is safe. The tool now lets init make these settings. Not tried on the phone yet.
 - Read: "Erase all data" in Android sends `--wipe_data`. TeamWin then tries to delete files, cannot open `/data` and starts
   Android again. Android 16 has deleted its keys before that. The tool now turns the request into a format. Not tried on the
   phone yet.

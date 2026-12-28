@@ -141,7 +141,7 @@ def elf(names, wide=True):
 
 
 RECOVERY_MARKS = (s1.TEAMWIN_MARK, s1.SLOT_MARK, s1.INSTALL_MARK, s1.CASE_MARK, b'\0' + s1.WIPE_MARK, s1.BATTERY_MARK,
-                  s1.APP_MARK)
+                  s1.APP_MARK, s1.OVERRIDE_MARK)
 
 
 def recovery_program(without=(), needs=(s1.PROPLIB, 'libc.so'), extra=b''):
@@ -209,9 +209,29 @@ void Set_Active_Slot(const string& Slot) {
 }
 
 string vendor;
+// init keeps two tables of the settings. The library knows the first one only, and init crashes when it has to change
+// something that is missing in the second.
+std::map<string, string> first, second;
+bool crashed;
+int setprop(const char* name, const char* value, bool) { first[name] = value; return 0; }
 namespace android { namespace base {
 bool GetBoolProperty(const char*, bool other) { return vendor.empty() ? other : vendor == "1"; }
+string GetProperty(const string& name, const string& other) { return first.count(name) ? first[name] : other; }
+bool SetProperty(const string& name, const string& value) {
+	if (first.count(name) && !second.count(name)) crashed = true;
+	first[name] = second[name] = value;
+	return true;
+}
 } }
+int Property_Override(string Prop_Name, string Prop_Value) {
+@OVERRIDE@}
+const char* later() {		// a setting made by the recovery and changed by a zip, and one that was there and gets another value
+	android::base::SetProperty("there", "0");
+	if (Property_Override("new", "1") || first["new"] != "1" || Property_Override("there", "1") || first["there"] != "1") return "lost";
+	android::base::SetProperty("there", "2");
+	android::base::SetProperty("new", "2");
+	return crashed ? "init crashes" : first["new"] == "2" ? "init lives" : "lost";
+}
 bool casefold() {
 	bool needs_casefold = false;
 	{
@@ -261,6 +281,7 @@ int main() {
 	DataManager::SetValue("tw_busy", 0); printf("idle: %s\n", minutes(false));
 	TWFunc::checkforapp(); printf("app: %d\n", DataManager::GetIntValue("tw_app_install_status"));
 	printf("request: %s", @WIPE@);
+	printf("later: %s\n", later());
 @SUPER@	printf("super: %d\n", superPartition->Can_Flash_Img);
 	for (int magiskboot = 0; magiskboot < 2; magiskboot++) {
 	if (magiskboot)
@@ -395,7 +416,8 @@ class Images(unittest.TestCase):
         rows = {s1.TEAMWIN_MARK: 'recovery releases the logical partitions', s1.SLOT_MARK: 'recovery stays with its slot',
                 s1.INSTALL_MARK: 'recovery refuses A/B packages', s1.CASE_MARK: 'Format Data asks for case folding',
                 b'\0' + s1.WIPE_MARK: 'a request to erase the phone formats the data',
-                s1.BATTERY_MARK: 'no battery level is shown', s1.APP_MARK: 'the TWRP app is not offered'}
+                s1.BATTERY_MARK: 'no battery level is shown', s1.APP_MARK: 'the TWRP app is not offered',
+                s1.OVERRIDE_MARK: 'settings from vendor are made by init'}
         self.assertEqual(set(rows), set(RECOVERY_MARKS))
         for mark, row in rows.items():
             entries = good_entries()
@@ -1424,7 +1446,8 @@ class Texts(unittest.TestCase):
                 '@CASE@', pick(s1.CASE_OLD, s1.CASE_NEW)).replace('@INSTALL@', pick(s1.INSTALL_OLD, s1.INSTALL_NEW)).replace(
                 '@SCREEN@', pick(s1.SCREEN_OLD, s1.SCREEN_NEW)).replace('@APP@', pick(s1.APP_OLD, s1.APP_NEW)).replace(
                 '@WIPE@', pick(s1.WIPE_OLD, s1.WIPE_NEW)).replace('@SUPER@', pick(s1.SUPER_OLD, s1.SUPER_NEW)).replace(
-                '@REPACK@', pick(s1.FOX_REPACK_OLD, s1.FOX_REPACK_NEW))
+                '@REPACK@', pick(s1.FOX_REPACK_OLD, s1.FOX_REPACK_NEW)).replace(
+                '@OVERRIDE@', pick(s1.OVERRIDE_OLD, s1.OVERRIDE_NEW))
             with tempfile.TemporaryDirectory() as temp:
                 (Path(temp) / 'lines.cpp').write_text(source)
                 made = subprocess.run([compiler, '-std=c++17', '-Wall', '-Werror', '-o', temp + '/lines', temp + '/lines.cpp'],
@@ -1434,12 +1457,12 @@ class Texts(unittest.TestCase):
                 results[label] = dict(line.split(': ', 1) for line in ran.stdout.splitlines())
         want = {'old': dict(slot='A', accepted='A', vendor_missing='0', vendor_no='0', vendor_yes='1', payload='engine ran',
                             busy='dark', idle='dark', switched_off='dark', app='1', request='wipe data', super='1', repack_0='0',
-                            repack_1='1'),
+                            repack_1='1', later='init crashes'),
                 # The slot stays, unless the service accepts. Vendor's own "no" still counts. The screen
                 # stays on only while something runs, and never against the power key.
                 'new': dict(slot='B', accepted='A', vendor_missing='1', vendor_no='0', vendor_yes='1', payload='refused',
                             busy='lit', idle='dark', switched_off='dark', app='2', request='format data', super='0', repack_0='0',
-                            repack_1='0')}
+                            repack_1='0', later='init lives')}
         self.assertEqual(results, want)
 
     def test_slot_service_against_stand_ins(self):
@@ -1654,7 +1677,7 @@ class Fox(unittest.TestCase):
         self.assertTrue(fox['ENV_EXTRA']['FOX_MAINTAINER_PATCH_VERSION'].isdecimal())    # OrangeFox takes nothing else
         self.assertEqual(sorted(fox['PATCHES']),
                          sorted((*s1.SHARED, s1.TEAMWIN, s1.FOX_DATA) + s1.FOX_SIZE_FILES + tuple(s1.FOX_RAND)))
-        self.assertEqual(sorted(s1.SHARED), sorted((s1.FASTBOOT, s1.MANAGER, s1.PARTITION, s1.INSTALL, s1.SCREEN)))
+        self.assertEqual(sorted(s1.SHARED), sorted((s1.FASTBOOT, s1.MANAGER, s1.PARTITION, s1.INSTALL, s1.SCREEN, s1.APP)))
         for pairs in s1.FOX_RAND.values():
             for old, new in pairs:
                 self.assertNotIn(old, new)

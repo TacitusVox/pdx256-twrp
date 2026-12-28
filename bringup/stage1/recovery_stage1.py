@@ -306,6 +306,19 @@ APP_NEW = APP_OLD + '''\t// pdx256: in /data/app it would keep Android from star
 '''
 APP_MARK = b'pdx256: the TWRP app is not offered'
 
+# --- settings that the recovery takes from vendor -------------------------------
+# The recovery writes them past init, with a library that knows only one of init's two
+# tables. When anything changes such a setting later, init does not find it in the other
+# table and crashes, and the phone restarts into the bootloader. A LineageOS zip that ran
+# "setprop external_storage.casefold.enabled 1" did that twice on 28 December 2026.
+OVERRIDE_OLD = '    return setprop(Prop_Name.c_str(), Prop_Value.c_str(), false);\n'
+OVERRIDE_NEW = '''    // pdx256: a new setting is made by init, in both of its tables. It crashes when it has to
+    // change one that only the library has written.
+    if (android::base::GetProperty(Prop_Name, "").empty() && android::base::SetProperty(Prop_Name, Prop_Value))
+        LOGINFO("pdx256: init has made %s\\n", Prop_Name.c_str());
+''' + OVERRIDE_OLD
+OVERRIDE_MARK = b'pdx256: init has made %s'
+
 # Source files of the tree that get one text exchanged for another. They are
 # recognised by the text, not by a fingerprint of the whole file, because the
 # tree's revision of them is not known here. The first group is the same in
@@ -314,11 +327,12 @@ SHARED = {FASTBOOT: ((FASTBOOT_OLD, FASTBOOT_NEW),),
           MANAGER: ((SLOT_OLD, SLOT_NEW), (SUPER_OLD, SUPER_NEW)),
           PARTITION: ((CASE_OLD, CASE_NEW),),
           INSTALL: ((INSTALL_OLD, INSTALL_NEW),),
-          SCREEN: ((SCREEN_OLD, SCREEN_NEW),)}
+          SCREEN: ((SCREEN_OLD, SCREEN_NEW),),
+          APP: ((OVERRIDE_OLD, OVERRIDE_NEW),)}
 PATCHES = dict(SHARED, **{
     TEAMWIN: ((TEAMWIN_OLD, TEAMWIN_NEW), (TEAMWIN_HEAD_OLD, TEAMWIN_HEAD_NEW)),
     STARTUP: ((WIPE_OLD, WIPE_NEW),),
-    APP: ((APP_OLD, APP_NEW),)})
+    APP: ((APP_OLD, APP_NEW), *SHARED[APP])})
 # What an earlier version of this tool put in place of the same old text.
 PATCHES_PRIOR = {TEAMWIN: ('''		// pdx256: the fastboot program maps logical partitions itself and
 		// cannot while they are mapped here. Release them in every build.
@@ -1644,6 +1658,7 @@ def inspect(path, variant=None):
              ('recovery refuses A/B packages before anything is written', INSTALL_MARK in body),
              ('Format Data asks for case folding', CASE_MARK in body),
              ('a request to erase the phone formats the data', WIPE_MARK in body and WIPE_GONE not in body),
+             ('settings from vendor are made by init', OVERRIDE_MARK in body),
              ('no battery level is shown', BATTERY_MARK in body)]
     rows.append(('"Install Ramdisk" is not offered', FOX_REPACK_MARK in body) if fox else
                 ('the TWRP app is not offered', APP_MARK in body))
