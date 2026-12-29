@@ -1,7 +1,7 @@
 # Technical notes
 
-What was found out about the Xperia 1 VII (XQ-FS72, pdx256) on the way to the images of 23 December 2026, and why each change is
-there. Results are from one phone with firmware 71.1.A.2.265, on slot b with this project's LineageOS and its kernel 6.6.127,
+What was found out about the Xperia 1 VII (XQ-FS72, pdx256) on the way to the images of 23 and 28 December 2026, and why each
+change is there. Results are from one phone with firmware 71.1.A.2.265, on slot b with this project's LineageOS and its kernel 6.6.127,
 unless a line says otherwise. "Read" means read in the sources or in an image and not tried on the phone.
 
 ## The recovery partition
@@ -89,7 +89,7 @@ Read: the recovery starts Android's update engine for every zip with a `payload.
 switched. The engine writes the other slot and may give up the partitions of the running one for room. The switch at the end is
 refused. After a refused switch in the Reboot menu the recovery goes on with the other slot as if it were the running one. The
 tool now changes both: such a package is refused before anything is written, and after a refused switch the recovery stays with
-the running slot. Not tried on the phone yet.
+the running slot. The second was seen on the phone with build 2 on 28 December 2026. The first was not tried there yet.
 
 ## Data
 
@@ -101,10 +101,11 @@ the running slot. Not tried on the phone yet.
 - Case folding is only switched on if the property `external_storage.casefold.enabled` is 1. The recovery takes it from the vendor
   partition with the library `libresetprop`. The library only comes into the image together with the program `resetprop`.
 - **For makers of zips: do not change `external_storage.casefold.enabled` or `external_storage.sdcardfs.enabled` with `setprop`
-  in the published recoveries.** The phone restarts. The library writes them past init, into one of init's two tables. When init
-  then has to change one, it does not find it in the other table (`/dev/__properties__/appcompat_override`) and crashes. This
+  in the recoveries of 23 December 2026.** The phone restarts. The library writes them past init, into one of init's two tables.
+  When init then has to change one, it does not find it in the other table (`/dev/__properties__/appcompat_override`) and crashes. This
   happened on the phone with a LineageOS zip on 28 December 2026, and in a virtual phone with the files of both recoveries.
-  `resetprop -n NAME VALUE` is safe. The tool now lets init make these settings. Not tried on the phone yet.
+  `resetprop -n NAME VALUE` is safe. The tool now lets init make these settings. In both recoveries of build 2 the command
+  `setprop external_storage.casefold.enabled 1` did no harm on the phone.
 - Read: "Erase all data" in Android sends `--wipe_data`. TeamWin then tries to delete files, cannot open `/data` and starts
   Android again. Android 16 has deleted its keys before that. The tool now turns the request into a format. Not tried on the
   phone yet.
@@ -115,7 +116,7 @@ Init starts the recovery as soon as the first storage node exists. The recovery 
 `super` is not there yet, `system`, `vendor` and the other logical partitions are missing for the whole session, and Format
 Data finds no vendor setting. In the one recorded start of OrangeFox this happened. TWRP was lucky so far: it waited a second
 for another node. A restart of the recovery gives it another chance. The start-up script now waits for the nodes of `super` and
-`userdata` before the recovery starts. Not tried on the phone yet.
+`userdata` before the recovery starts. In the starts with build 2 on 28 December 2026 all partitions were there.
 
 ## Heat, battery, clock
 
