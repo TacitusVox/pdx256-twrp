@@ -10,9 +10,9 @@ with a flash script for Linux, macOS and Windows, the licences and the sources.
     python3 -I release_pkg.py recovery ~/xperia-265/pdx256-fox-s1/fox-s1-recovery.img
 
 IMAGE comes from "recovery_stage1.py build". That also writes the two files with
-the sources, which have to lie beside it. After the test on the phone bring the
-lists in RECOVERIES up to date, then pack. The zip goes to ~/xperia-265/release
-(or --out). Publishing it is a separate decision.
+the sources, which have to lie beside it. The program asks what was tried with
+the image on the phone and writes that into README.txt. The zip goes to
+~/xperia-265/release (or --out). Publishing it is a separate decision.
 
 The tools for the LineageOS zip use the functions for sets of images in here.
 They are not in the public repository of the recoveries.
@@ -89,17 +89,31 @@ HERE = Path(__file__).resolve().parent
 LICENCES = {'COPYING-GPL-2': ('COPYING-GPL-2', 'COPYING'), 'COPYING-GPL-3': ('COPYING-GPL-3',),
             'LICENSE-Apache-2.0': ('LICENSE-Apache-2.0',)}
 
-# What each recovery is called, what of it was seen on the phone, and what is special about it.
-# A line may stand under "Tested" only when it was tried on the phone, with the build it names.
+# What was tried on the phone with the image that is packed. The program asks, and README.txt says it:
+# word -> (question, line under "Tested" after a yes, line under "New" or "not tested" after a no).
+SLOT = ('the button for the other slot: the phone refuses, and the recovery says so\n'
+        '    and stays with the slot that runs. Before, it wrote into the other one')
+SETTINGS = 'a zip may change the storage settings that the recovery takes from vendor.\n    Before, the phone restarted'
+TRIED = {
+    'starts': ('It starts, and the picture, touch and ADB work', 'starts; screen, touch and ADB work', None),
+    'sideload': ('ADB sideload of the test zip ended with "Nothing on the phone was changed."',
+                 'ADB sideload, with a small test zip that writes nothing', 'ADB sideload'),
+    'fastboot': ('In its fastboot mode "fastboot getvar partition-size:super" printed 0x480000000',
+                 'fastboot mode (Reboot > Fastboot): reads', 'fastboot mode'),
+    'slot': ('Its button for slot A gave a red line, and the slot stayed B',
+             SLOT, SLOT),
+    'settings': ('The long "adb shell" line printed a 1 and then the same number twice', SETTINGS, SETTINGS)}
+
+# What each recovery is called, what is known from an earlier build, and what is special about it.
+BUILD = '2'     # the build that these lists speak about
 RECOVERIES = {
     'twrp': ('TeamWin Recovery Project 3.7.1 (Android 14 tree)', '''\
-Tested on one phone with build 1 of 23 December 2026
-  - starts; screen and touch work; the screen switches off and on
-  - ADB
+@TRIED@Tested with build 1 of 23 December 2026, and not again
+  - the screen switches off and on
   - the SD card (exFAT)
-  - fastboot mode (Reboot > Fastboot): reads, writes, logical partitions
-  - installing a zip from the menu and by ADB sideload, only with a small test
-    zip that writes nothing
+  - fastboot mode: reads, writes, logical partitions
+  - installing LineageOS and MindTheGapps by ADB sideload
+  - installing a zip from the menu, only with a test zip that writes nothing
   - Wipe > Format Data, and LineageOS started on the result
 @NEW@  - "Install TWRP App" is gone. After Format Data the app kept Android from
     starting
@@ -110,29 +124,28 @@ Not working or not tested
   - no slot switching (Reboot > Slot, fastboot set_active)
   - no MTP, no USB storage
   - flashing an image from the menu, backup and restore: not tested
-''', ''),
+@OPEN@''', ''),
     'orangefox': ('OrangeFox Recovery R12.0 (fox_14.1 tree), unofficial', '''\
-Tested on one phone with build 1 of 23 December 2026
-  - starts; screen and touch work
-  - ADB
+@TRIED@Tested with build 1 of 23 December 2026, and not again
   - the SD card (exFAT)
   - fastboot mode: reads, and it has written one recovery image
 @NEW@  - "Flash current OrangeFox", "Install Recovery Ramdisk" and "Install Ramdisk"
     are gone. They wrote the recovery of the other slot as well
   - no battery level instead of -1 %; the Magisk page says that it is disabled
+  - free fonts in the place of five that may not be passed on
 Not working or not tested
   - the internal storage is encrypted and is NOT decrypted ("Storage is not
     encrypted" on its screen is wrong). Use the SD card or ADB
   - no battery level; the clock is wrong
-  - screen off and on, installing a zip, sideload, Format Data: not tested
+  - screen off and on, installing a zip from the menu, Format Data: not tested
   - no slot switching
-''', '''\
+@OPEN@''', '''\
   Where OrangeFox's ready-made programs come from is written in its folder
   vendor/recovery, file Files/fox_vendor_prebuilts_repos.txt.
 '''),
 }
 NEW = '''\
-New since then, and not yet tried on a phone when this was written
+New in this build, and not tried on a phone when this was written
   - it waits for the storage when it starts. Before, System and Vendor could be
     missing for a whole session
   - the screen stays on while something is installed
@@ -142,7 +155,6 @@ New since then, and not yet tried on a phone when this was written
     Before, nothing was erased and Android could stay unusable
   - packages with a payload.bin inside (A/B packages) are refused. Before, they
     were written over the other slot and then failed
-  - after a refused slot change it goes on with the slot that really runs
   - Super is no target for images, and Metadata cannot be ticked for wiping. It
     holds the key of your data
 '''
@@ -425,15 +437,43 @@ def licences():
                % ', '.join(LICENCES))
 
 
-def pack_recovery(image, out, date=None):
+def ask(name):
+    """What was tried with this image on the phone. Only a clear yes counts."""
+    say('What did you do on the phone with this %s? Answer y or n.' % name)
+    done = []
+    for word, (question, _, _) in TRIED.items():
+        answer = ''
+        while answer not in ('y', 'yes', 'n', 'no'):
+            answer = input('  %s? [y/n] ' % question).strip().lower()
+        if answer[0] == 'y':
+            done.append(word)
+    return done
+
+
+def tested_text(text, tried):
+    """The lists of README.txt with the answers in them."""
+    need(set(tried) <= set(TRIED), 'only these can be named: %s' % ', '.join(TRIED))
+    need('starts' in tried, 'an image that was not seen starting on a phone is not for others. No zip was written.')
+    row = '  - %s\n'
+    yes = 'Tested on one phone with this build\n' + ''.join(row % TRIED[word][1] for word in TRIED if word in tried)
+    new = NEW + ''.join(row % TRIED[word][2] for word in ('slot', 'settings') if word not in tried)
+    late = [TRIED[word][2] for word in ('sideload', 'fastboot') if word not in tried]
+    left = row % ('not tried with this build: ' + ', '.join(late)) if late else ''
+    return text.replace('@TRIED@', yes).replace('@NEW@', new).replace('@OPEN@', left)
+
+
+def pack_recovery(image, out, date=None, tried=None):
     date = date or today()
     facts = recovery_facts(image)
     image = plain_file(image, 'the recovery image')
     sha = digest(image)
     name, build, listing, changes = read_sources(image, sha)
+    need(build == BUILD, 'this image is build %s, and what README.txt says was tried with build %s.\n'
+         '     | Bring the lists under RECOVERIES in this program up to date first.' % (build, BUILD))
     title, tested, more = RECOVERIES[name]
+    tried = ask({'twrp': 'TWRP', 'orangefox': 'OrangeFox'}[name]) if tried is None else tried
     top = 'pdx256-%s-experimental-%s' % (name, date)
-    readme = RECOVERY_README.replace('@TESTED@', tested.replace('@NEW@', NEW))
+    readme = RECOVERY_README.replace('@TESTED@', tested_text(tested, tried))
     for key, value in dict(TITLE=title, BUILD=build, DATE=date, MORE=more, BYTES=str(facts['bytes']), SHA=sha).items():
         readme = readme.replace('@%s@' % key, value)
     out = Path(out).expanduser()
@@ -445,7 +485,8 @@ def pack_recovery(image, out, date=None):
     }, [('recovery.img', image)])
     say('PACKED | %s' % target)
     say('       | sha256 %s' % digest(target))
-    say('       | Read README.txt in it once: is every line under "Tested" true for this build?')
+    say('       | recovery.img %s' % sha)
+    say('       | build %s, tried: %s' % (build, ', '.join(word for word in TRIED if word in tried)))
     return target
 
 
@@ -455,11 +496,12 @@ def main(argv=None):
     r = sub.add_parser('recovery')
     r.add_argument('image')
     r.add_argument('--out', default=str(ROOT / 'release'))
+    r.add_argument('--tried', help='what was tried on the phone, without the questions: ' + ','.join(TRIED))
     args = ap.parse_args(argv)
     try:
-        pack_recovery(args.image, args.out)
+        pack_recovery(args.image, args.out, tried=None if args.tried is None else args.tried.split(','))
         return 0
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         say('\nSTOP | stopped by you. No zip was written.')
         return 130
     except (Stop, OSError, ValueError) as stop:

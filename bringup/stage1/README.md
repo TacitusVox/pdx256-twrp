@@ -162,7 +162,7 @@ that gives the reason. In short:
 - **OrangeFox:** its build settings, and a few corrections that its theme code and a library need for this display port and this
   compiler.
 
-New since the images of 23 December 2026. An image with these changes has not run on a phone yet:
+New in build 2 of 28 December 2026. The front page says [what of it was tried on the phone](../../README.md#new-in-build-2):
 
 - The recovery waits for the storage before it starts. Without that, System and Vendor could be missing.
 - Packages with a `payload.bin` are refused before anything is written.
@@ -170,10 +170,12 @@ New since the images of 23 December 2026. An image with these changes has not ru
 - Super is no target for images any more, and Metadata cannot be ticked for wiping.
 - "Erase all data" in Android leads to a format of the data.
 - Format Data switches case folding on even if the vendor partition could not be read.
+- The settings that the recovery takes from vendor are made by init, so that a zip may change them.
 - The screen stays on while something is being installed.
 - TWRP does not offer its app any more.
 - OrangeFox does not offer "Flash current OrangeFox", "Install Recovery Ramdisk" and "Install Ramdisk" any more. Its Magisk page
   says that it is disabled.
+- Five of OrangeFox's fonts are replaced with the free Inter Display.
 - The version in the picture ends with the number of the build, `pdx256-2` in TWRP.
 
 [NOTES.md](NOTES.md) has the reasons.
@@ -185,7 +187,8 @@ ready on the computer. An image from another tree or another day is a new image:
 little about it.
 
 `release_pkg.py recovery IMAGE --out FOLDER` packs an image for other people, together with its sources and the licence texts.
-Before that, bring the lists under `RECOVERIES` in it up to date. They say what was tried with this image on a phone.
+It asks what was tried with this image on a phone and writes that into the README.txt of the zip. What is known from earlier builds
+stands under `RECOVERIES` in it.
 
 ## Tests
 

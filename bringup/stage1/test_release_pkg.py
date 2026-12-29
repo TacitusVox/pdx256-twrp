@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -86,8 +87,8 @@ class Case(unittest.TestCase):
             code = rel.main(list(argv))
         return code, buf.getvalue()
 
-    def pack(self):
-        return self.go('recovery', str(self.recovery), '--out', str(self.out))
+    def pack(self, tried=','.join(rel.TRIED)):
+        return self.go('recovery', str(self.recovery), '--out', str(self.out), *(() if tried is None else ('--tried', tried)))
 
     def zips(self):
         return sorted(self.out.iterdir()) if self.out.exists() else []
@@ -135,16 +136,16 @@ class Case(unittest.TestCase):
         self.assertEqual(self.zips(), [])
 
     def test_the_readme(self):
-        for name, own in (('twrp', ('TeamWin Recovery Project', 'only with a small test zip that writes nothing')),
-                          ('orangefox', ('fox_vendor_prebuilts_repos.txt', 'zip, sideload, Format Data: not tested'))):
-            record(self.recovery, name=name, build='7')
+        for name, own in (('twrp', ('TeamWin Recovery Project', 'from the menu, only with a test zip that writes nothing')),
+                          ('orangefox', ('fox_vendor_prebuilts_repos.txt', 'zip from the menu, Format Data: not tested'))):
+            record(self.recovery, name=name, build=rel.BUILD)
             code, text = self.pack()
             self.assertEqual(code, 0, text)
             top = next(p for p in self.zips() if f'-{name}-' in p.name)
             with zipfile.ZipFile(top) as z:
                 readme = z.read(top.stem + '/README.txt').decode()
                 files = {n.split('/')[1] for n in z.namelist()}
-            self.assertIn('Build 7, packed', readme)
+            self.assertIn(f'Build {rel.BUILD}, packed', readme)
             self.assertIn(sha(self.recovery.read_bytes()), readme)
             self.assertNotRegex(readme, '@[A-Z]+@')
             self.assertLessEqual(max(len(line) for line in readme.splitlines() if ' sha256 ' not in line), 80)
@@ -159,10 +160,65 @@ class Case(unittest.TestCase):
                          'Never flash vbmeta with --disable-verity', 'If System and Vendor are not in the list',
                          'full access over USB', 'leave "Flash to both slots" unticked',
                          'back to the recovery at every start', 'restore it only while the same slot runs',
-                         'not yet tried on a phone', 'Tested on one phone with build 1 of 23 December 2026'):
+                         'not tried on a phone when this was written', 'Tested on one phone with this build',
+                         'Tested with build 1 of 23 December 2026, and not again'):
                 self.assertIn(must, ' '.join(readme.split()))
             # It names one slot, and no way to write both.
             self.assertNotRegex(readme, r'(?m)flash-recovery\S* both')
+
+    def readme(self):
+        path, = self.zips()
+        with zipfile.ZipFile(path) as z:
+            text = z.read(path.stem + '/README.txt').decode()
+        path.unlink()
+        return text
+
+    def test_the_answers_stand_in_the_readme(self):
+        for name in rel.RECOVERIES:
+            record(self.recovery, name=name)
+            for no in (None, *rel.TRIED):
+                asked = []
+                def answer(question):
+                    asked.append(question)
+                    word = list(rel.TRIED)[[q in question for q, _, _ in rel.TRIED.values()].index(True)]
+                    if len(asked) == 1:
+                        return ''                       # no answer is no yes: it asks again
+                    return 'N' if word == no else ' Yes '
+                with mock.patch('builtins.input', answer):
+                    code, text = self.pack(None)
+                self.assertEqual(len(asked), len(rel.TRIED) + 1)
+                if no == 'starts':
+                    self.assertEqual(code, 2)
+                    self.assertIn('not for others', text)
+                    self.assertEqual(self.zips(), [])
+                    continue
+                self.assertEqual(code, 0, text)
+                self.assertIn('tried: ' + ', '.join(word for word in rel.TRIED if word != no) + '\n', text)
+                self.assertIn('recovery.img ' + sha(self.recovery.read_bytes()), text)
+                body = self.readme()
+                self.assertNotRegex(body, '@[A-Z]+@')
+                self.assertLessEqual(max(len(line) for line in body.splitlines() if ' sha256 ' not in line), 80)
+                seen = body[body.index('Tested on one phone with this build'):body.index('Tested with build 1')]
+                new = body[body.index('New in this build, and not tried'):body.index('Not working or not tested')]
+                rest = body[body.index('Not working or not tested'):body.index('The phone gets warm')]
+                for word, (_, good, bad) in rel.TRIED.items():
+                    self.assertEqual(good in seen, word != no, (name, no, word))
+                    if word in ('slot', 'settings'):
+                        self.assertEqual(bad in new, word == no)
+                    elif word != 'starts':
+                        self.assertEqual('not tried with this build: ' + bad in rest, word == no)
+        with mock.patch('builtins.input', side_effect=EOFError):
+            self.assertEqual(self.pack(None)[0], 130)
+        self.assertEqual(self.pack('starts,other')[0], 2)
+        self.assertEqual(self.zips(), [])
+
+    def test_the_lists_speak_about_the_build_that_is_packed(self):
+        record(self.recovery, build='7')
+        code, text = self.pack()
+        self.assertEqual(code, 2)
+        self.assertIn('this image is build 7', text)
+        self.assertEqual(self.zips(), [])
+        self.assertEqual(rel.BUILD, __import__('recovery_stage1').BUILD)
 
     def test_the_sources_have_to_belong_to_the_image(self):
         listing, changes = (Path(str(self.recovery) + end) for end in ('.sources.txt', '.changes.patch'))

@@ -1,6 +1,13 @@
 # Sources and licences
 
-What the two published images were built from, how that is known, and which licences hold.
+What the published images were built from, how that is known, and which licences hold.
+
+## Build 2 of 28 December 2026
+
+Each zip carries its own record: `SOURCES.txt` names every project with its address and revision, and `changes.patch` holds every
+change to them and the folder of this phone. Both images were built in the trees described below, with
+[recovery_stage1.py](recovery_stage1.py) as it is here. Only the part of it that writes such lists was changed after the build. So
+`external/se_omapi` is missing in OrangeFox's list there too, see below.
 
 ## The images of 23 December 2026
 
