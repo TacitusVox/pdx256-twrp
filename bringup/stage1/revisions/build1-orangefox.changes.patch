@@ -1,0 +1,3325 @@
+diff --git a/bootable/recovery/gui/nanosvg.cpp b/bootable/recovery/gui/nanosvg.cpp
+index 8d0206d66..df1f3d2be 100644
+--- a/bootable/recovery/gui/nanosvg.cpp
++++ b/bootable/recovery/gui/nanosvg.cpp
+@@ -75,7 +75,7 @@ int res_create_svg_surface(const char* name, float scale, gr_surface* pSurface)
+ 	surface = (GGLSurface *)malloc(sizeof(GGLSurface));
+ 	memset(surface, 0, sizeof(GGLSurface));
+ 
+-	surface->version = sizeof(surface);
++	surface->version = sizeof(*surface);  // pdx256: the structure's size
+ 	surface->width = w;
+ 	surface->height = h;
+ 	surface->stride = w;
+diff --git a/bootable/recovery/gui/resources.cpp b/bootable/recovery/gui/resources.cpp
+old mode 100755
+new mode 100644
+index 127f7416c..344af0484
+--- a/bootable/recovery/gui/resources.cpp
++++ b/bootable/recovery/gui/resources.cpp
+@@ -457,7 +457,7 @@ ImageResource::ImageResource(xml_node<>* node) : Resource(node, NULL)
+ 	surface = (GGLSurface *)malloc(sizeof(GGLSurface));
+ 	memset(surface, 0, sizeof(GGLSurface));
+ 
+-	surface->version = sizeof(surface);
++	surface->version = sizeof(*surface);  // pdx256: the structure's size
+ 	surface->width = w;
+ 	surface->height = h;
+ 	surface->stride = w;
+diff --git a/bootable/recovery/gui/scrolllist.cpp b/bootable/recovery/gui/scrolllist.cpp
+old mode 100755
+new mode 100644
+index 2b0694138..055c0c85b
+--- a/bootable/recovery/gui/scrolllist.cpp
++++ b/bootable/recovery/gui/scrolllist.cpp
+@@ -423,7 +423,7 @@ void GUIScrollList::RenderStdItem(int yPos, bool selected, ImageResource* icon,
+ 		uint32_t* hl_img = nullptr;
+ 		surface = (GGLSurface *)malloc(sizeof(GGLSurface));
+ 		memset(surface, 0, sizeof(GGLSurface));
+-		surface->version = sizeof(surface);
++		surface->version = sizeof(*surface);  // pdx256: the structure's size
+ 
+ 		// [Yacha] Apply padding correctly to the group background
+ 		if (groupStatus == 1 || groupStatus == 4) { // First or single item
+diff --git a/bootable/recovery/minuitwrp/graphics.cpp b/bootable/recovery/minuitwrp/graphics.cpp
+index 8e22b640c..702e84dfa 100644
+--- a/bootable/recovery/minuitwrp/graphics.cpp
++++ b/bootable/recovery/minuitwrp/graphics.cpp
+@@ -12,9 +12,6 @@
+  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+-
+- * Copyright (C) 2026 The OrangeFox Recovery Project
+- *
+  */
+ 
+ #include <stdbool.h>
+@@ -55,21 +52,50 @@ static int overscan_percent = OVERSCAN_PERCENT;
+ static int overscan_offset_x = 0;
+ static int overscan_offset_y = 0;
+ 
+-static unsigned char gr_current_r = 255;
+-static unsigned char gr_current_g = 255;
+-static unsigned char gr_current_b = 255;
+ 
+-GRSurface* gr_draw = NULL;
++// PDX256 R5.28, 2026-12-20. CPU renderer for the portrait KMS adapter.
++GRSurface* gr_draw = nullptr;
++GGLSurface gr_mem_surface{};
++unsigned int gr_rotation = 0;
+ 
+-static GGLContext *gr_context = 0;
+-GGLSurface gr_mem_surface;
+-static int gr_is_curr_clr_opaque = 0;
++namespace {
++struct Ink { unsigned char r, g, b, a; };
++static Ink ink{255,255,255,255};
++static int leftEdge=0, topEdge=0, rightEdge=0, bottomEdge=0;
+ 
+-unsigned int gr_rotation = 0;
++inline Ink colorOrder(unsigned char r,unsigned char g,unsigned char b,unsigned char a) {
++#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
++    return {b,g,r,a};
++#else
++    return {r,g,b,a};
++#endif
++}
++
++inline int bounded(int64_t x, int lo, int hi) {
++    return x<=lo ? lo : x>=hi ? hi : static_cast<int>(x);
++}
++inline void paint(unsigned char* p, Ink c) {
++    const unsigned a=c.a;
++    if (!a) return;
++    if (a==255) {
++        memcpy(p,&c,4);
++        return;
++    }
++    const unsigned inv=255u-a;
++    p[0]=static_cast<unsigned char>((a*c.r+inv*p[0]+127u)/255u);
++    p[1]=static_cast<unsigned char>((a*c.g+inv*p[1]+127u)/255u);
++    p[2]=static_cast<unsigned char>((a*c.b+inv*p[2]+127u)/255u);
++    p[3]=255;
++}
++static_assert(sizeof(Ink)==4, "RGBA layout");
++inline unsigned char* pixelAt(int x,int y) {
++    return gr_draw->data+size_t(y)*gr_draw->row_bytes+size_t(x)*4;
++}
++}
+ 
+ int gr_textEx_scaleW(int x, int y, const char *s, void* pFont, int max_width, int placement, int scale)
+ {
+-    GGLContext *gl = gr_context;
++    void* gl = nullptr;
+     void* vfont = pFont;
+     GRFont *font = (GRFont*) pFont;
+     int y_scale = 0, measured_width, measured_height, new_height;
+@@ -117,216 +143,102 @@ int gr_textEx_scaleW(int x, int y, const char *s, void* pFont, int max_width, in
+     return twrpTruetype::gr_ttf_textExWH(gl, x, y + y_scale, s, vfont, measured_width + x, -1, gr_draw);
+ }
+ 
+-void gr_clip(int x, int y, int w, int h)
+-{
+-    GGLContext *gl = gr_context;
+-
+-    switch (gr_rotation) {
+-        case 90:
+-            gl->scissor(gl, gr_draw->width - y - h, x, h, w);
+-            break;
+-        case 180:
+-            gl->scissor(gl, gr_draw->width - x - w, gr_draw->height - y - h, w, h);
+-            break;
+-        case 270:
+-            gl->scissor(gl, y, gr_draw->height - x - w, h, w);
+-            break;
+-        default:
+-            gl->scissor(gl, x, y, w, h);
+-            break;
+-    }
+-    gl->enable(gl, GGL_SCISSOR_TEST);
+-}
+-
+-void gr_noclip()
+-{
+-    GGLContext *gl = gr_context;
+-    gl->scissor(gl, 0, 0,
+-                gr_draw->width - 2 * overscan_offset_x,
+-                gr_draw->height - 2 * overscan_offset_y);
+-    gl->disable(gl, GGL_SCISSOR_TEST);
+-}
+-
+-void gr_line(int x0, int y0, int x1, int y1, int width)
+-{
+-    GGLContext *gl = gr_context;
+-    int x0_disp, y0_disp, x1_disp, y1_disp;
+-
+-    x0_disp = ROTATION_X_DISP(x0, y0, gr_draw->width);
+-    y0_disp = ROTATION_Y_DISP(x0, y0, gr_draw->height);
+-    x1_disp = ROTATION_X_DISP(x1, y1, gr_draw->width);
+-    y1_disp = ROTATION_Y_DISP(x1, y1, gr_draw->height);
+ 
+-    if(gr_is_curr_clr_opaque)
+-        gl->disable(gl, GGL_BLEND);
+-
+-    const int coords0[2] = { x0_disp << 4, y0_disp << 4 };
+-    const int coords1[2] = { x1_disp << 4, y1_disp << 4 };
+-    gl->linex(gl, coords0, coords1, width << 4);
+-
+-    if(gr_is_curr_clr_opaque)
+-        gl->enable(gl, GGL_BLEND);
++void gr_clip(int x,int y,int w,int h) {
++    if (!gr_draw) return;
++    leftEdge=bounded(x,0,gr_draw->width);
++    topEdge=bounded(y,0,gr_draw->height);
++    rightEdge=bounded(int64_t(x)+w,leftEdge,gr_draw->width);
++    bottomEdge=bounded(int64_t(y)+h,topEdge,gr_draw->height);
+ }
+-
+-gr_surface gr_render_circle(int radius, unsigned char r, unsigned char g, unsigned char b, unsigned char a)
+-{
+-    int rx, ry;
+-    GGLSurface *surface;
+-    const int diameter = radius*2 + 1;
+-    const int radius_check = radius*radius + radius*0.8;
+-    const uint32_t px = (a << 24) | (b << 16) | (g << 8) | r;
+-    uint32_t *data;
+-
+-    surface = (GGLSurface *)malloc(sizeof(GGLSurface));
+-    memset(surface, 0, sizeof(GGLSurface));
+-
+-    data = (uint32_t *)malloc(diameter * diameter * 4);
+-    memset(data, 0, diameter * diameter * 4);
+-
+-    surface->version = sizeof(surface);
+-    surface->width = diameter;
+-    surface->height = diameter;
+-    surface->stride = diameter;
+-    surface->data = (GGLubyte*)data;
+-#if defined(RECOVERY_BGRA)
+-    surface->format = GGL_PIXEL_FORMAT_BGRA_8888;
+-#else
+-    surface->format = GGL_PIXEL_FORMAT_RGBA_8888;
+-#endif
+-
+-    for(ry = -radius; ry <= radius; ++ry)
+-        for(rx = -radius; rx <= radius; ++rx)
+-            if(rx*rx+ry*ry <= radius_check)
+-                *(data + diameter*(radius + ry) + (radius+rx)) = px;
+-
+-    return (gr_surface)surface;
++void gr_noclip() {
++    if (gr_draw) gr_clip(0,0,gr_draw->width,gr_draw->height);
+ }
+-
+-void gr_color(unsigned char r, unsigned char g, unsigned char b, unsigned char a)
+-{
+-    GGLContext *gl = gr_context;
+-    GGLint color[4];
+-#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
+-    color[0] = ((b << 8) | r) + 1;
+-    color[1] = ((g << 8) | g) + 1;
+-    color[2] = ((r << 8) | b) + 1;
+-    color[3] = ((a << 8) | a) + 1;
+-#else
+-    color[0] = ((r << 8) | r) + 1;
+-    color[1] = ((g << 8) | g) + 1;
+-    color[2] = ((b << 8) | b) + 1;
+-    color[3] = ((a << 8) | a) + 1;
+-#endif
+-    gl->color4xv(gl, color);
+-
+-    gr_is_curr_clr_opaque = (a == 255);
++void gr_color(unsigned char r,unsigned char g,unsigned char b,unsigned char a) {
++    ink=colorOrder(r,g,b,a);
+ }
+-
+-void gr_clear()
+-{
+-    if (gr_draw->pixel_bytes == 2) {
+-        gr_fill(0, 0, gr_fb_width(), gr_fb_height());
+-        return;
+-    }
+-
+-    // This code only works on 32bpp devices
+-    if (gr_current_r == gr_current_g && gr_current_r == gr_current_b) {
+-        memset(gr_draw->data, gr_current_r, gr_draw->height * gr_draw->row_bytes);
++void gr_fill(int x,int y,int w,int h) {
++    if (!gr_draw || !ink.a || w<=0 || h<=0) return;
++    const int x0=bounded(x,leftEdge,rightEdge), y0=bounded(y,topEdge,bottomEdge);
++    const int x1=bounded(int64_t(x)+w,x0,rightEdge), y1=bounded(int64_t(y)+h,y0,bottomEdge);
++    if (x1<=x0 || y1<=y0) return;
++    if (ink.a==255) {
++        unsigned char* first=pixelAt(x0,y0);
++        for (int i=0;i<x1-x0;++i) memcpy(first+4*i,&ink,4);
++        const size_t bytes=size_t(x1-x0)*4;
++        for (int j=y0+1;j<y1;++j) memcpy(pixelAt(x0,j),first,bytes);
+     } else {
+-        unsigned char* px = gr_draw->data;
+-        for (int y = 0; y < gr_draw->height; ++y) {
+-            for (int x = 0; x < gr_draw->width; ++x) {
+-                *px++ = gr_current_r;
+-                *px++ = gr_current_g;
+-                *px++ = gr_current_b;
+-                px++;
+-            }
+-            px += gr_draw->row_bytes - (gr_draw->width * gr_draw->pixel_bytes);
++        for (int j=y0;j<y1;++j) {
++            unsigned char* dst=pixelAt(x0,j);
++            for (int i=x0;i<x1;++i,dst+=4) paint(dst,ink);
+         }
+     }
+ }
+-
+-void gr_fill(int x, int y, int w, int h)
+-{
+-    GGLContext *gl = gr_context;
+-    int x0_disp, y0_disp, x1_disp, y1_disp;
+-    int l_disp, r_disp, t_disp, b_disp;
+-
+-    if(gr_is_curr_clr_opaque)
+-        gl->disable(gl, GGL_BLEND);
+-
+-    x0_disp = ROTATION_X_DISP(x, y, gr_draw->width);
+-    y0_disp = ROTATION_Y_DISP(x, y, gr_draw->height);
+-    x1_disp = ROTATION_X_DISP(x + w, y + h, gr_draw->width);
+-    y1_disp = ROTATION_Y_DISP(x + w, y + h, gr_draw->height);
+-    l_disp = std::min(x0_disp, x1_disp);
+-    r_disp = std::max(x0_disp, x1_disp);
+-    t_disp = std::min(y0_disp, y1_disp);
+-    b_disp = std::max(y0_disp, y1_disp);
+-    gl->recti(gl, l_disp, t_disp, r_disp, b_disp);
+-
+-    if(gr_is_curr_clr_opaque)
+-        gl->enable(gl, GGL_BLEND);
++void gr_clear() {
++    if (gr_draw) gr_fill(0,0,gr_draw->width,gr_draw->height);
+ }
+-
+-void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy)
+-{
+-    if (gr_context == NULL) {
+-        return;
++void gr_line(int x,int y,int x1,int y1,int width) {
++    if (width<1 || width>512 || x< -8192 || x>8192 || y< -8192 || y>8192 ||
++            x1< -8192 || x1>8192 || y1< -8192 || y1>8192) return;
++    const int dx=abs(x1-x), dy=-abs(y1-y), xs=x<x1 ? 1:-1, ys=y<y1 ? 1:-1;
++    int err=dx+dy;
++    for (;;) {
++        gr_fill(x-width/2,y-width/2,width,width);
++        if (x==x1 && y==y1) break;
++        const int e=2*err;
++        if (e>=dy) { err+=dy; x+=xs; }
++        if (e<=dx) { err+=dx; y+=ys; }
+     }
+-
+-    GGLContext *gl = gr_context;
+-    GGLSurface *surface = (GGLSurface*)source;
+-
+-    if(surface->format == GGL_PIXEL_FORMAT_RGBX_8888)
+-        gl->disable(gl, GGL_BLEND);
+-
+-    int dx0_disp, dy0_disp, dx1_disp, dy1_disp;
+-    int l_disp, r_disp, t_disp, b_disp;
+-
+-    // Figuring out display coordinates works for gr_rotation == 0 too,
+-    // and isn't as expensive as allocating and rotating another surface,
+-    // so we do this anyway.
+-    dx0_disp = ROTATION_X_DISP(dx, dy, gr_draw->width);
+-    dy0_disp = ROTATION_Y_DISP(dx, dy, gr_draw->height);
+-    dx1_disp = ROTATION_X_DISP(dx + w, dy + h, gr_draw->width);
+-    dy1_disp = ROTATION_Y_DISP(dx + w, dy + h, gr_draw->height);
+-    l_disp = std::min(dx0_disp, dx1_disp);
+-    r_disp = std::max(dx0_disp, dx1_disp);
+-    t_disp = std::min(dy0_disp, dy1_disp);
+-    b_disp = std::max(dy0_disp, dy1_disp);
+-
+-    GGLSurface surface_rotated;
+-    if (gr_rotation != 0) {
+-        // Do not perform relatively expensive operation if not needed
+-        surface_rotated.version = sizeof(surface_rotated);
+-        // Skip the **(gr_rotation == 0)** || (gr_rotation == 180) check
+-        // because we are under a gr_rotation != 0 conditional compilation statement
+-        surface_rotated.width   = (gr_rotation == 180) ? surface->width  : surface->height;
+-        surface_rotated.height  = (gr_rotation == 180) ? surface->height : surface->width;
+-        surface_rotated.stride  = surface_rotated.width;
+-        surface_rotated.format  = surface->format;
+-        surface_rotated.data    = (GGLubyte*) malloc(surface_rotated.stride * surface_rotated.height * 4);
+-        surface_ROTATION_transform((gr_surface) &surface_rotated, (const gr_surface) surface, 4);
+-
+-        gl->bindTexture(gl, &surface_rotated);
+-    } else {
+-        gl->bindTexture(gl, surface);
++}
++gr_surface gr_render_circle(int radius,unsigned char r,unsigned char g,unsigned char b,unsigned char a) {
++    if (radius<0 || radius>1024) return nullptr;
++    const int w=2*radius+1;
++    auto* s=static_cast<GGLSurface*>(calloc(1,sizeof(GGLSurface)));
++    if (!s) return nullptr;
++    s->data=static_cast<GGLubyte*>(calloc(size_t(w)*w,4));
++    if (!s->data) { free(s); return nullptr; }
++    s->version=sizeof(*s); s->stride=w; s->width=w; s->height=w;
++    s->format=GGL_PIXEL_FORMAT_RGBA_8888;
++    const Ink col=colorOrder(r,g,b,a);
++    for (int y=-radius;y<=radius;++y) for (int x=-radius;x<=radius;++x) {
++        if (x*x+y*y<=radius*radius) memcpy(s->data+4*((y+radius)*w+x+radius),&col,4);
++    }
++    return s;
++}
++void gr_blit(gr_surface source,int sx,int sy,int w,int h,int dx,int dy) {
++    const auto* s=static_cast<const GGLSurface*>(source);
++    if (!gr_draw || !s || !s->data || s->version!=sizeof(*s) || !s->width || !s->height ||
++        s->width>16384 || s->height>4096 || s->stride<int(s->width) || s->stride>16384 ||
++        w<=0 || h<=0) return;
++    const bool mask=s->format==GGL_PIXEL_FORMAT_A_8;
++    const bool rgbx=s->format==GGL_PIXEL_FORMAT_RGBX_8888;
++    if (!mask && !rgbx && s->format!=GGL_PIXEL_FORMAT_RGBA_8888) return;
++    const int64_t ux=int64_t(sx)-dx, uy=int64_t(sy)-dy;
++    const int x0=bounded(std::max<int64_t>(dx,-ux),leftEdge,rightEdge);
++    const int y0=bounded(std::max<int64_t>(dy,-uy),topEdge,bottomEdge);
++    const int x1=bounded(std::min<int64_t>(int64_t(dx)+w,int64_t(s->width)-ux),x0,rightEdge);
++    const int y1=bounded(std::min<int64_t>(int64_t(dy)+h,int64_t(s->height)-uy),y0,bottomEdge);
++    if (x0>=x1 || y0>=y1) return;
++    for (int y=y0;y<y1;++y) {
++        const size_t index=size_t(uy+y)*s->stride+size_t(ux+x0);
++        const unsigned char* src=s->data+index*(mask?1:4);
++        unsigned char* dst=pixelAt(x0,y);
++        if (rgbx) {
++            memcpy(dst,src,size_t(x1-x0)*4);
++        } else if (mask) {
++            for (int x=x0;x<x1;++x,dst+=4,++src) {
++                Ink c=ink;
++                c.a=static_cast<unsigned char>((unsigned(*src)*ink.a+127u)/255u);
++                paint(dst,c);
++            }
++        } else {
++            for (int x=x0;x<x1;++x,dst+=4,src+=4) {
++                Ink c;
++                memcpy(&c,src,4);
++                paint(dst,c);
++            }
++        }
+     }
+-
+-    gl->texEnvi(gl, GGL_TEXTURE_ENV, GGL_TEXTURE_ENV_MODE, GGL_REPLACE);
+-    gl->texGeni(gl, GGL_S, GGL_TEXTURE_GEN_MODE, GGL_ONE_TO_ONE);
+-    gl->texGeni(gl, GGL_T, GGL_TEXTURE_GEN_MODE, GGL_ONE_TO_ONE);
+-    gl->enable(gl, GGL_TEXTURE_2D);
+-    gl->texCoord2i(gl, sx - l_disp, sy - t_disp);
+-    gl->recti(gl, l_disp, t_disp, r_disp, b_disp);
+-    gl->disable(gl, GGL_TEXTURE_2D);
+-
+-    if (gr_rotation != 0)
+-        free(surface_rotated.data);
+-
+-    if(surface->format == GGL_PIXEL_FORMAT_RGBX_8888)
+-        gl->enable(gl, GGL_BLEND);
+ }
+ 
+ unsigned int gr_get_width(gr_surface surface) {
+@@ -345,10 +257,8 @@ unsigned int gr_get_height(gr_surface surface) {
+ 
+ void gr_flip() {
+     gr_draw = gr_backend->flip(gr_backend);
+-    // On double buffered back ends, when we flip, we need to tell
+-    // pixel flinger to draw to the other buffer
+     gr_mem_surface.data = (GGLubyte*)gr_draw->data;
+-    gr_context->colorBuffer(gr_context, &gr_mem_surface);
++
+ }
+ 
+ static void get_memory_surface(GGLSurface* ms) {
+@@ -364,62 +274,27 @@ int gr_init(void)
+ {
+     gr_draw = NULL;
+ 
+-    char gr_rotation_string[PROPERTY_VALUE_MAX];
+-    char default_rotation[4];
+-#ifdef OF_LANDSCAPE_MODE
+-    snprintf(default_rotation, 4, "%d", 270);
+-#else
+-    snprintf(default_rotation, 4, "%d", TW_ROTATION);
+-#endif
+-    property_get("persist.twrp.rotation", gr_rotation_string, default_rotation);
+-    gr_rotation = atoi(gr_rotation_string);
+-    if (!(gr_rotation == 90 || gr_rotation == 180 || gr_rotation == 270))
+-        gr_rotation = 0;
+-
+-#ifdef MSM_BSP
+-    gr_backend = open_overlay();
+-    if (gr_backend) {
+-        gr_draw = gr_backend->init(gr_backend);
+-        if (!gr_draw) {
+-            gr_backend->exit(gr_backend);
+-        } else
+-            printf("Using overlay graphics.\n");
+-    }
+-#endif
+-
+-#ifdef HAS_DRM
+-    if (!gr_backend || !gr_draw) {
+-        gr_backend = open_drm();
+-        gr_draw = gr_backend->init(gr_backend);
+-        if (gr_draw)
+-            printf("Using drm graphics.\n");
+-    }
+-#else
+-    printf("Skipping drm graphics -- not present in build tree\n");
++    // PDX256 PC lab. No overlay, fbdev, brightness or rotation property.
++#ifndef HAS_DRM
++#error "PDX256 requires the DRM backend"
+ #endif
+-
+-    if (!gr_backend || !gr_draw) {
+-        gr_backend = open_fbdev();
+-        gr_draw = gr_backend->init(gr_backend);
+-        if (gr_draw == NULL) {
+-            return -1;
+-        } else
+-            printf("Using fbdev graphics.\n");
+-    }
++    gr_rotation = 0;
++    gr_backend = open_drm();
++    gr_draw = gr_backend ? gr_backend->init(gr_backend) : nullptr;
++    if (!gr_draw) return -1;
+ 
+     overscan_offset_x = gr_draw->width * overscan_percent / 100;
+     overscan_offset_y = gr_draw->height * overscan_percent / 100;
+ 
+-    // Set up pixelflinger
+-    get_memory_surface(&gr_mem_surface);
+-    gglInit(&gr_context);
+-    GGLContext *gl = gr_context;
+-    gl->colorBuffer(gl, &gr_mem_surface);
+-
+-    gl->activeTexture(gl, 0);
+-    gl->enable(gl, GGL_BLEND);
+-    gl->blendFunc(gl, GGL_SRC_ALPHA, GGL_ONE_MINUS_SRC_ALPHA);
+ 
++    if (gr_draw->width!=1080 || gr_draw->height!=2340 || gr_draw->pixel_bytes!=4 ||
++        gr_draw->row_bytes!=4320 || !gr_draw->data || gr_draw->format!=GGL_PIXEL_FORMAT_RGBA_8888) {
++        gr_backend->exit(gr_backend);
++        return -1;
++    }
++    get_memory_surface(&gr_mem_surface);
++    gr_noclip();
++    fprintf(stderr,"PDX528 CPU renderer\n");
+     gr_flip();
+     gr_flip();
+ 
+@@ -458,9 +333,10 @@ int gr_get_surface(gr_surface* surface)
+     // Allocate the data
+     get_memory_surface(ms);
+     ms->data = (GGLubyte*)malloc(ms->stride * ms->height * gr_draw->pixel_bytes);
++    if (!ms->data) { free(ms); return -1; }
+ 
+     // Now, copy the data
+-    memcpy(ms->data, gr_mem_surface.data, gr_draw->width * gr_draw->height * gr_draw->pixel_bytes / 8);
++    memcpy(ms->data, gr_mem_surface.data, size_t(gr_draw->row_bytes) * gr_draw->height);
+ 
+     *surface = (gr_surface*) ms;
+     return 0;
+@@ -479,5 +355,5 @@ int gr_free_surface(gr_surface surface)
+ 
+ void gr_write_frame_to_file(int fd)
+ {
+-    write(fd, gr_mem_surface.data, gr_draw->width * gr_draw->height * gr_draw->pixel_bytes / 8);
++    (void)fd; // No frame export in this trial.
+ }
+diff --git a/bootable/recovery/minuitwrp/graphics_drm.cpp b/bootable/recovery/minuitwrp/graphics_drm.cpp
+index 0cc80f5cb..8d02721be 100644
+--- a/bootable/recovery/minuitwrp/graphics_drm.cpp
++++ b/bootable/recovery/minuitwrp/graphics_drm.cpp
+@@ -1,1175 +1,339 @@
+-/*
+- * Copyright (C) 2015 The Android Open Source Project
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *      http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-/*
+- * DRM based mode setting test program
+- * Copyright 2008 Tungsten Graphics
+- *   Jakob Bornecrantz <jakob@tungstengraphics.com>
+- * Copyright 2008 Intel Corporation
+- *   Jesse Barnes <jesse.barnes@intel.com>
+- *
+- * Permission is hereby granted, free of charge, to any person obtaining a
+- * copy of this software and associated documentation files (the "Software"),
+- * to deal in the Software without restriction, including without limitation
+- * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+- * and/or sell copies of the Software, and to permit persons to whom the
+- * Software is furnished to do so, subject to the following conditions:
+- *
+- * The above copyright notice and this permission notice shall be included in
+- * all copies or substantial portions of the Software.
+- *
+- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+- * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+- * IN THE SOFTWARE.
+- */
+-
+-#include <errno.h>
++// SPDX-License-Identifier: Apache-2.0
++// PDX256 lab, adapted from the R5.25 KMS path.
++#include <cstdio>
++#include <mutex>
++#include <linux/types.h>
++#include <cerrno>
++#include <cstddef>
++#include <cstdint>
+ #include <fcntl.h>
+-#include <poll.h>
+-#include <stdbool.h>
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <string.h>
++#include <sys/ioctl.h>
+ #include <sys/mman.h>
+-#include <sys/types.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
+ #include <unistd.h>
+-
+-#include <android-base/properties.h>
+-
+-#include <array>
+-#include <map>
+-#include <string>
++#if __has_include(<drm/drm.h>)
++#include <drm/drm.h>
++#include <drm/drm_mode.h>
++#include <drm/drm_fourcc.h>
++#elif __has_include(<drm.h>)
++#include <drm.h>
++#include <drm_mode.h>
+ #include <drm_fourcc.h>
+-#include <xf86drm.h>
+-#include <xf86drmMode.h>
+-#include <sstream>
++#else
++#include <libdrm/drm.h>
++#include <libdrm/drm_mode.h>
++#include <libdrm/drm_fourcc.h>
++#endif
+ 
+-#include "minuitwrp/minui.h"
+-#include "graphics.h"
+ #include <pixelflinger/pixelflinger.h>
++#include "graphics.h"
++namespace {
+ 
+-#define ARRAY_SIZE(A) (sizeof(A)/sizeof(*(A)))
+-
+-struct drm_surface {
+-    GRSurface base;
+-    uint32_t fb_id;
+-    uint32_t handle;
+-};
+-
+-#define NUM_MAIN 1
+-#define NUM_PLANES 4
+-#define DEFAULT_NUM_LMS 2
+-
+-#define SPR_INIT_PARAM_SIZE_1 4
+-#define SPR_INIT_PARAM_SIZE_2 5
+-#define SPR_INIT_PARAM_SIZE_3 16
+-#define SPR_INIT_PARAM_SIZE_4 24
+-#define SPR_INIT_PARAM_SIZE_5 32
+-#define SPR_INIT_PARAM_SIZE_6 7
+-enum class SPRPackType {
+-  kPentile,
+-  kRGBW,
+-  kYYGW,
+-  kYYGM,
+-  kDelta3,
+-  kMax = 0xFF,
+-};
+-enum class SPRFilterType {
+-  kPixelDrop,
+-  kBilinear,
+-  kFourTap,
+-  kAdaptive,
+-  k2DAvg,
+-  kMax = 0xFF,
+-};
+-enum class SPRAdaptiveModeType {
+-  kYYGM,
+-  kYYGW,
+-  kMax = 0xFF,
+-};
+-static const std::map<SPRPackType, uint32_t> kDefaultColorPhaseIncrement = {
+-  { { { SPRPackType::kPentile }, { 8 } },
+-    { { SPRPackType::kYYGM }, { 6 } },
+-    { { SPRPackType::kYYGW }, { 6 } },
+-    { { SPRPackType::kDelta3 }, { 6 } },
+-    { { SPRPackType::kRGBW }, { 8 } } }
+-};
+-static const std::map<SPRPackType, uint32_t> kDefaultColorPhaseRepeat = {
+-  { { { SPRPackType::kPentile }, { 2 } },
+-    { { SPRPackType::kYYGM }, { 2 } },
+-    { { SPRPackType::kYYGW }, { 2 } },
+-    { { SPRPackType::kDelta3 }, { 2 } },
+-    { { SPRPackType::kRGBW }, { 2 } } }
+-};
+-static const std::map<SPRPackType, std::array<uint16_t, SPR_INIT_PARAM_SIZE_1>> kDecimationRatioMap{
+-  {
+-      { { SPRPackType::kPentile }, { 1, 0, 1, 0 } },
+-      { { SPRPackType::kYYGM }, { 2, 2, 2, 0 } },
+-      { { SPRPackType::kYYGW }, { 2, 2, 2, 0 } },
+-      { { SPRPackType::kRGBW }, { 1, 1, 1, 1 } },
+-  }
+-};
+-static const std::map<SPRFilterType, std::array<int16_t, SPR_INIT_PARAM_SIZE_3>>
+-    kDefaultFilterCoeffsMap{
+-      { { { SPRFilterType::kPixelDrop }, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+-        { { SPRFilterType::kBilinear },
+-          { 0, 512, 0, 0, -33, 443, 110, -8, -23, 279, 279, -23, -8, 110, 443, -33 } },
+-        { { SPRFilterType::kFourTap },
+-          { 128, 256, 128, 0, 86, 241, 164, 21, 52, 204, 204, 52, 21, 164, 241, 86 } },
+-        { { SPRFilterType::kAdaptive },
+-          { 0, 256, 256, 0, 0, 256, 256, 0, 0, 256, 256, 0, 0, 256, 256, 0 } } }
+-    };
+-static const std::map<SPRPackType, std::array<int16_t, SPR_INIT_PARAM_SIZE_4>>
+-    kDefaultColorPhaseMap{
+-      { { { SPRPackType::kPentile },
+-          { -2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, -2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+-        { { SPRPackType::kYYGM },
+-          { -3, 0, 0, 0, 0, 0, -1, 2, 1, 1, 0, 0, 1, -2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 } },
+-        { { SPRPackType::kYYGW },
+-          { -4, 2, 0, 0, 0, -1, 2, 2, 0, -1, -1, -1, 2, 2, -1, -1, -1, 2, 0, 0, 0, 0, 0, 0 } },
+-        { { SPRPackType::kDelta3 },
+-          { -3, 0, 0, 0, 0, 0, 0, -3, 0, 0, 0, 0, -3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+-        { { SPRPackType::kRGBW },
+-          { -4, 0, 0, 0, 0, 0, -2, 2, 0, 0, 0, 0, 0, -4, 0, 0, 0, 0, 2, -2, 0, 0, 0, 0 } } }
+-    };
+-static const std::array<uint16_t, SPR_INIT_PARAM_SIZE_1> kDefaultRGBWGains = { 1024, 1024, 1024,
+-                                                                               341 };
+-static const std::array<uint16_t, SPR_INIT_PARAM_SIZE_1> kDefaultOPRGains = { 341, 341, 341, 0 };
+-static const std::array<uint16_t, SPR_INIT_PARAM_SIZE_2> kDefaultAdaptiveStrengths = { 0, 4, 8, 12,
+-                                                                                       16 };
+-static const std::array<uint16_t, SPR_INIT_PARAM_SIZE_5> kDefaultOPROffsets = {
+-  0,    132,  264,  396,  529,  661,  793,  925,  1057, 1189, 1321, 1453, 1586, 1718, 1850, 1982,
+-  2114, 2246, 2378, 2510, 2643, 2775, 2907, 3039, 3171, 3303, 3435, 3567, 3700, 3832, 3964, 4095
+-};
+-
+-struct Crtc {
+-  drmModeObjectProperties *props;
+-  drmModePropertyRes **props_info;
+-  uint32_t mode_blob_id;
+-  uint32_t spr_blob_id;
+-};
+-
+-struct Connector {
+-  drmModeObjectProperties *props;
+-  drmModePropertyRes **props_info;
+-};
+-
+-struct Plane {
+-  drmModePlane *plane;
+-  drmModeObjectProperties *props;
+-  drmModePropertyRes ** props_info;
+-};
+-
+-struct drm_msm_spr_init_cfg {
+-  __u64 flags;
+-  __u16 cfg0;
+-  __u16 cfg1;
+-  __u16 cfg2;
+-  __u16 cfg3;
+-  __u16 cfg4;
+-  __u16 cfg5;
+-  __u16 cfg6;
+-  __u16 cfg7;
+-  __u16 cfg8;
+-  __u16 cfg9;
+-  __u32 cfg10;
+-  __u16 cfg11[SPR_INIT_PARAM_SIZE_1];
+-  __u16 cfg12[SPR_INIT_PARAM_SIZE_1];
+-  __u16 cfg13[SPR_INIT_PARAM_SIZE_1];
+-  __u16 cfg14[SPR_INIT_PARAM_SIZE_2];
+-  __u16 cfg15[SPR_INIT_PARAM_SIZE_5];
+-  int cfg16[SPR_INIT_PARAM_SIZE_3];
+-  int cfg17[SPR_INIT_PARAM_SIZE_4];
+-};
+-struct drm_msm_spr_init_cfg_v2 {
+-  __u64 flags;
+-  __u16 cfg0;
+-  __u16 cfg1;
+-  __u16 cfg2;
+-  __u16 cfg3;
+-  __u16 cfg4;
+-  __u16 cfg5;
+-  __u16 cfg6;
+-  __u16 cfg7;
+-  __u16 cfg8;
+-  __u16 cfg9;
+-  __u32 cfg10;
+-  __u16 cfg11[SPR_INIT_PARAM_SIZE_1];
+-  __u16 cfg12[SPR_INIT_PARAM_SIZE_1];
+-  __u16 cfg13[SPR_INIT_PARAM_SIZE_1];
+-  __u16 cfg14[SPR_INIT_PARAM_SIZE_2];
+-  __u16 cfg15[SPR_INIT_PARAM_SIZE_5];
+-  int cfg16[SPR_INIT_PARAM_SIZE_3];
+-  int cfg17[SPR_INIT_PARAM_SIZE_4];
+-  __u16 cfg18_en;
+-  __u8 cfg18[SPR_INIT_PARAM_SIZE_6];
+-};
+-
+-static drm_surface *drm_surfaces[2];
+-static int current_buffer;
+-static GRSurface *draw_buf = nullptr;
+-
+-static drmModeCrtc *main_monitor_crtc;
+-static drmModeConnector *main_monitor_connector;
+-
+-static int drm_fd = -1;
+-
+-static bool current_blank_state = true;
+-static int fb_prop_id;
+-static struct Crtc crtc_res;
+-static struct Connector conn_res;
+-static struct Plane plane_res[NUM_PLANES];
+-static uint32_t number_of_lms = DEFAULT_NUM_LMS;
+-static uint32_t spr_enabled;
+-static std::string spr_prop_name;
+-
+-#define find_prop_id(_res, type, Type, obj_id, prop_name, prop_id)    \
+-  do {                                                                \
+-    int j = 0;                                                        \
+-    int prop_count = 0;                                               \
+-    struct Type *obj = NULL;                                          \
+-    obj = (_res);                                                     \
+-    if (!obj || main_monitor_##type->type##_id != (obj_id)){          \
+-      prop_id = 0;                                                    \
+-      break;                                                          \
+-    }                                                                 \
+-    prop_count = (int)obj->props->count_props;                        \
+-    for (j = 0; j < prop_count; ++j)                                  \
+-      if (!strcmp(obj->props_info[j]->name, (prop_name)))             \
+-        break;                                                        \
+-    (prop_id) = (j == prop_count)?                                    \
+-      0 : obj->props_info[j]->prop_id;                                \
+-  } while (0)
+-
+-#define add_prop(res, type, Type, id, id_name, id_val) \
+-  find_prop_id(res, type, Type, id, id_name, prop_id); \
+-  if (prop_id)                                         \
+-    drmModeAtomicAddProperty(atomic_req, id, prop_id, id_val);
+-
+-/**
+- * enum sde_rm_topology_name - HW resource use case in use by connector
+- * @SDE_RM_TOPOLOGY_NONE:                 No topology in use currently
+- * @SDE_RM_TOPOLOGY_SINGLEPIPE:           1 LM, 1 PP, 1 INTF/WB
+- * @SDE_RM_TOPOLOGY_SINGLEPIPE_DSC:       1 LM, 1 DSC, 1 PP, 1 INTF/WB
+- * @SDE_RM_TOPOLOGY_SINGLEPIPE_VDC:       1 LM, 1 VDC, 1 PP, 1 INTF/WB
+- * @SDE_RM_TOPOLOGY_DUALPIPE:             2 LM, 2 PP, 2 INTF/WB
+- * @SDE_RM_TOPOLOGY_DUALPIPE_DSC:         2 LM, 2 DSC, 2 PP, 2 INTF/WB
+- * @SDE_RM_TOPOLOGY_DUALPIPE_3DMERGE:     2 LM, 2 PP, 3DMux, 1 INTF/WB
+- * @SDE_RM_TOPOLOGY_DUALPIPE_3DMERGE_DSC: 2 LM, 2 PP, 3DMux, 1 DSC, 1 INTF/WB
+- * @SDE_RM_TOPOLOGY_DUALPIPE_3DMERGE_VDC: 2 LM, 2 PP, 3DMux, 1 VDC, 1 INTF/WB
+- * @SDE_RM_TOPOLOGY_DUALPIPE_DSCMERGE:    2 LM, 2 PP, 2 DSC Merge, 1 INTF/WB
+- * @SDE_RM_TOPOLOGY_PPSPLIT:              1 LM, 2 PPs, 2 INTF/WB
+- * @SDE_RM_TOPOLOGY_QUADPIPE_3DMERGE      4 LM, 4 PP, 3DMux, 2 INTF
+- * @SDE_RM_TOPOLOGY_QUADPIPE_3DMERGE_DSC  4 LM, 4 PP, 3DMux, 3 DSC, 2 INTF
+- * @SDE_RM_TOPOLOGY_QUADPIPE_DSCMERE      4 LM, 4 PP, 4 DSC Merge, 2 INTF
+- * @SDE_RM_TOPOLOGY_QUADPIPE_DSC4HSMERGE  4 LM, 4 PP, 4 DSC Merge, 1 INTF
+- */
++constexpr unsigned Width=1080, Height=2340;
++alignas(64) unsigned char canvas[Height*Width*4]{};
++GRSurface surface{Width, Height, Width*4, 4, canvas, GGL_PIXEL_FORMAT_RGBA_8888};
+ 
+-static uint32_t get_lm_number(const std::string &topology) {
+-  if (topology == "sde_singlepipe") return 1;
+-  if (topology == "sde_singlepipe_dsc") return 1;
+-  if (topology == "sde_singlepipe_vdc") return 1;
+-  if (topology == "sde_dualpipe") return 2;
+-  if (topology == "sde_dualpipe_dsc") return 2;
+-  if (topology == "sde_dualpipe_vdc") return 2;
+-  if (topology == "sde_dualpipemerge") return 2;
+-  if (topology == "sde_dualpipemerge_dsc") return 2;
+-  if (topology == "sde_dualpipemerge_vdc") return 2;
+-  if (topology == "sde_dualpipe_dscmerge") return 2;
+-  if (topology == "sde_ppsplit") return 1;
+-  if (topology == "sde_quadpipemerge") return 4;
+-  if (topology == "sde_quadpipe_3dmerge_dsc") return 4;
+-  if (topology == "sde_quadpipe_dscmerge") return 4;
+-  if (topology == "sde_quadpipe_dsc4hsmerge") return 4;
+-  return DEFAULT_NUM_LMS;
++bool dimensions(uint32_t w, uint32_t h) {
++    return w==Width && h==Height;
+ }
+ 
+-static uint32_t get_topology_lm_number(int fd, uint32_t blob_id) {
+-  uint32_t num_lm = DEFAULT_NUM_LMS;
+-
+-  drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(fd, blob_id);
+-  if (!blob) {
+-    return num_lm;
+-  }
+-
+-  const char *fmt_str = (const char *)(blob->data);
+-  std::stringstream stream(fmt_str);
+-  std::string line = {};
+-  const std::string topology = "topology=";
+-
+-  while (std::getline(stream, line)) {
+-    if (line.find(topology) != std::string::npos) {
+-        num_lm = get_lm_number(std::string(line, topology.length()));
+-        break;
++// Match gr_color() and PNG decoding in this exact TeamWin revision. The
++// destination is little-endian DRM, with either BGRX or RGBX memory order.
++void transfer(unsigned char* out, uint32_t pitch, bool rgb) {
++#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
++    constexpr bool sourceRGB=false;
++#else
++    constexpr bool sourceRGB=true;
++#endif
++    const unsigned first = (rgb==sourceRGB) ? 0 : 2;
++    for (unsigned y=0; y<Height; ++y) {
++        const unsigned char* src=canvas+y*Width*4;
++        unsigned char* dst=out+size_t(y)*pitch;
++        for (unsigned x=0; x<Width; ++x, src+=4, dst+=4) {
++            dst[0]=src[first];
++            dst[1]=src[1];
++            dst[2]=src[2-first];
++            dst[3]=255;
++        }
+     }
+-  }
+-
+-  drmModeFreePropertyBlob(blob);
+-  return num_lm;
+-}
+-
+-static int find_plane_prop_id(uint32_t obj_id, const char *prop_name,
+-                              Plane *plane_res) {
+-  int i, j = 0;
+-  int prop_count = 0;
+-  struct Plane *obj = NULL;
+-
+-  for (i = 0; i < NUM_PLANES; ++i) {
+-    obj = &plane_res[i];
+-    if (!obj || obj->plane->plane_id != obj_id)
+-      continue;
+-    prop_count = (int)obj->props->count_props;
+-    for (j = 0; j < prop_count; ++j)
+-      if (!strcmp(obj->props_info[j]->name, prop_name))
+-       return obj->props_info[j]->prop_id;
+-    break;
+-  }
+-
+-  return 0;
+ }
+ 
+-static int atomic_add_prop_to_plane(Plane *plane_res, drmModeAtomicReq *req,
+-                                    uint32_t obj_id, const char *prop_name,
+-                                    uint64_t value) {
+-  uint32_t prop_id;
+-
+-  prop_id = find_plane_prop_id(obj_id, prop_name, plane_res);
+-  if (prop_id == 0) {
+-    printf("Could not find obj_id = %d\n", obj_id);
+-    return -EINVAL;
+-  }
+-
+-  if (drmModeAtomicAddProperty(req, obj_id, prop_id, value) < 0) {
+-    printf("Could not add prop_id = %d for obj_id %d\n",
+-            prop_id, obj_id);
+-    return -EINVAL;
+-  }
+-
+-  return 0;
+-}
+-
+-static int SetupSprBlobV1(int fd, uint32_t* blob_id) {
+-  SPRPackType pack_type = SPRPackType::kPentile;
+-  SPRFilterType filter_type = SPRFilterType::kFourTap;
+-  SPRAdaptiveModeType adpative_mode = SPRAdaptiveModeType::kYYGM;
+-
+-  drm_msm_spr_init_cfg spr_init_cfg;
+-  spr_init_cfg.cfg0 = 1;
+-  spr_init_cfg.cfg1 = 1;
+-  spr_init_cfg.cfg2 = 1;
+-  spr_init_cfg.cfg3 = 0;
+-  spr_init_cfg.flags = 0;
+-  spr_init_cfg.cfg4 = (pack_type == SPRPackType::kRGBW);
+-  spr_init_cfg.cfg5 = kDefaultColorPhaseIncrement.at(pack_type);
+-  spr_init_cfg.cfg6 = kDefaultColorPhaseRepeat.at(pack_type);
+-  spr_init_cfg.cfg7 = static_cast<uint16_t>(filter_type);
+-  spr_init_cfg.cfg8 = static_cast<uint16_t>(adpative_mode);
+-  if (pack_type == SPRPackType::kRGBW) {
+-    spr_init_cfg.cfg9 = 512;
+-    std::copy(kDefaultRGBWGains.begin(), kDefaultRGBWGains.end(), spr_init_cfg.cfg11);
+-  }
+-  spr_init_cfg.cfg10 = 0;
+-  std::copy(kDecimationRatioMap.at(pack_type).begin(), kDecimationRatioMap.at(pack_type).end(),
+-            spr_init_cfg.cfg11);
+-  std::copy(kDefaultOPRGains.begin(), kDefaultOPRGains.end(), spr_init_cfg.cfg13);
+-  std::copy(kDefaultAdaptiveStrengths.begin(), kDefaultAdaptiveStrengths.end(), spr_init_cfg.cfg14);
+-  std::copy(kDefaultOPROffsets.begin(), kDefaultOPROffsets.end(), spr_init_cfg.cfg15);
+-  std::copy(kDefaultFilterCoeffsMap.at(filter_type).begin(),
+-            kDefaultFilterCoeffsMap.at(filter_type).end(), spr_init_cfg.cfg16);
+-  std::copy(kDefaultColorPhaseMap.at(pack_type).begin(), kDefaultColorPhaseMap.at(pack_type).end(),
+-            spr_init_cfg.cfg17);
+-
+-  if (drmModeCreatePropertyBlob(fd, &spr_init_cfg, sizeof(drm_msm_spr_init_cfg), blob_id)) {
+-    printf("failed to create spr blob\n");
+-    return -EINVAL;
+-  }
+-
+-  return 0;
+-}
+-
+-static int SetupSprBlobV2(int fd, uint32_t* blob_id) {
+-  SPRPackType pack_type = SPRPackType::kPentile;
+-  SPRFilterType filter_type = SPRFilterType::kFourTap;
+-  SPRAdaptiveModeType adpative_mode = SPRAdaptiveModeType::kYYGM;
+-
+-  drm_msm_spr_init_cfg_v2 spr_init_cfg_v2;
+-  spr_init_cfg_v2.cfg0 = 1;
+-  spr_init_cfg_v2.cfg1 = 1;
+-  spr_init_cfg_v2.cfg2 = 1;
+-  spr_init_cfg_v2.cfg3 = 0;
+-  spr_init_cfg_v2.flags = 0;
+-  spr_init_cfg_v2.cfg4 = (pack_type == SPRPackType::kRGBW);
+-  spr_init_cfg_v2.cfg5 = kDefaultColorPhaseIncrement.at(pack_type);
+-  spr_init_cfg_v2.cfg6 = kDefaultColorPhaseRepeat.at(pack_type);
+-  spr_init_cfg_v2.cfg7 = static_cast<uint16_t>(filter_type);
+-  spr_init_cfg_v2.cfg8 = static_cast<uint16_t>(adpative_mode);
+-  if (pack_type == SPRPackType::kRGBW) {
+-    spr_init_cfg_v2.cfg9 = 512;
+-    std::copy(kDefaultRGBWGains.begin(), kDefaultRGBWGains.end(), spr_init_cfg_v2.cfg11);
+-  }
+-  spr_init_cfg_v2.cfg10 = 0;
+-  std::copy(kDecimationRatioMap.at(pack_type).begin(), kDecimationRatioMap.at(pack_type).end(),
+-            spr_init_cfg_v2.cfg11);
+-  std::copy(kDefaultOPRGains.begin(), kDefaultOPRGains.end(), spr_init_cfg_v2.cfg13);
+-  std::copy(kDefaultAdaptiveStrengths.begin(), kDefaultAdaptiveStrengths.end(),
+-            spr_init_cfg_v2.cfg14);
+-  std::copy(kDefaultOPROffsets.begin(), kDefaultOPROffsets.end(), spr_init_cfg_v2.cfg15);
+-  std::copy(kDefaultFilterCoeffsMap.at(filter_type).begin(),
+-            kDefaultFilterCoeffsMap.at(filter_type).end(), spr_init_cfg_v2.cfg16);
+-  std::copy(kDefaultColorPhaseMap.at(pack_type).begin(), kDefaultColorPhaseMap.at(pack_type).end(),
+-            spr_init_cfg_v2.cfg17);
+-
+-  if (drmModeCreatePropertyBlob(fd, &spr_init_cfg_v2, sizeof(drm_msm_spr_init_cfg_v2), blob_id)) {
+-    printf("failed to create spr blob\n");
+-    return -EINVAL;
+-  }
+-
+-  return 0;
+-}
+-
+-static int SetupSprBlob(int fd, const std::string& prop_name, uint32_t* blob_id) {
+-  int ret = 0;
+-  if (prop_name == "SDE_SPR_INIT_CFG_V1") {
+-    ret = SetupSprBlobV1(fd, blob_id);
+-  } else if (prop_name == "SDE_SPR_INIT_CFG_V2") {
+-    ret = SetupSprBlobV2(fd, blob_id);
+-  } else {
+-    ret = -ENOENT;
+-  }
+-
+-  return ret;
+-}
+-
+-static int atomic_populate_plane(int plane, drmModeAtomicReqPtr atomic_req) {
+-  uint32_t src_x, src_y, src_w, src_h;
+-  uint32_t crtc_x, crtc_y, crtc_w, crtc_h;
+-  int width = main_monitor_crtc->mode.hdisplay;
+-  int height = main_monitor_crtc->mode.vdisplay;
+-  int zpos = 0;
+-  src_y = 0;
+-  src_w = width/number_of_lms;
+-  src_h =  height;
+-  crtc_y = 0;
+-  crtc_w = width/number_of_lms;
+-  crtc_h = height;
+-
+-  src_x = (width/number_of_lms) * plane;
+-  crtc_x = (width/number_of_lms) * plane;
+-
+-  /* populate z-order property required for 4 layer mixer */
+-  if (number_of_lms == 4)
+-    zpos = plane >> 1;
+-
+-  atomic_add_prop_to_plane(plane_res, atomic_req,
+-                           plane_res[plane].plane->plane_id, "zpos", zpos);
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "FB_ID",
+-                               drm_surfaces[current_buffer]->fb_id))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "SRC_X", src_x << 16))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "SRC_Y", src_y << 16))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "SRC_W", src_w << 16))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "SRC_H", src_h << 16))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "CRTC_X", crtc_x))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "CRTC_Y", crtc_y))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "CRTC_W", crtc_w))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "CRTC_H", crtc_h))
+-    return -EINVAL;
+-
+-  if (atomic_add_prop_to_plane(plane_res, atomic_req,
+-                               plane_res[plane].plane->plane_id, "CRTC_ID",
+-                               main_monitor_crtc->crtc_id))
+-    return -EINVAL;
+-
+-  return 0;
+-}
+-
+-static int teardown_pipeline(drmModeAtomicReqPtr atomic_req) {
+-  uint32_t i, prop_id;
+-  int ret;
+-
+-  /* During suspend, tear down pipeline */
+-  add_prop(&conn_res, connector, Connector, main_monitor_connector->connector_id, "CRTC_ID", 0);
+-  add_prop(&crtc_res, crtc, Crtc, main_monitor_crtc->crtc_id, "MODE_ID", 0);
+-  add_prop(&crtc_res, crtc, Crtc, main_monitor_crtc->crtc_id, "ACTIVE", 0);
+-  if (spr_enabled) {
+-    add_prop(&crtc_res, crtc, Crtc, main_monitor_crtc->crtc_id, spr_prop_name.c_str(), 0);
+-  }
+-
+-  for(i = 0; i < number_of_lms; i++) {
+-    ret = atomic_add_prop_to_plane(plane_res, atomic_req,
+-                                   plane_res[i].plane->plane_id, "CRTC_ID", 0);
+-    if (ret < 0) {
+-      printf("Failed to tear down plane %d\n", i);
+-      return ret;
+-    }
+-
+-    if (drmModeAtomicAddProperty(atomic_req, plane_res[i].plane->plane_id, fb_prop_id, 0) < 0) {
+-      printf("Failed to add property for plane_id=%d\n", plane_res[i].plane->plane_id);
+-      return -EINVAL;
++// PDX256 stage 1: one black frame for screen off.
++void darken(unsigned char* out, uint32_t pitch) {
++    for (unsigned y=0; y<Height; ++y) {
++        unsigned char* dst=out+size_t(y)*pitch;
++        for (unsigned x=0; x<Width; ++x, dst+=4) {
++            dst[0]=dst[1]=dst[2]=0;
++            dst[3]=255;
++        }
+     }
+-  }
+-
+-  return 0;
+-}
+-
+-static int drm_disable_crtc(drmModeAtomicReqPtr atomic_req) {
+-  return teardown_pipeline(atomic_req);
+ }
+ 
+-static int setup_pipeline(drmModeAtomicReqPtr atomic_req) {
+-  uint32_t i, prop_id;
+-  int ret;
+-
+-  for(i = 0; i < number_of_lms; i++) {
+-    add_prop(&conn_res, connector, Connector, main_monitor_connector->connector_id,
+-         "CRTC_ID", main_monitor_crtc->crtc_id);
+-    add_prop(&crtc_res, crtc, Crtc, main_monitor_crtc->crtc_id, "MODE_ID", crtc_res.mode_blob_id);
+-    add_prop(&crtc_res, crtc, Crtc, main_monitor_crtc->crtc_id, "ACTIVE", 1);
+-    if (spr_enabled) {
+-      add_prop(&crtc_res, crtc, Crtc, main_monitor_crtc->crtc_id, spr_prop_name.c_str(),
+-           crtc_res.spr_blob_id);
+-    }
+-  }
+-
+-  /* Setup planes */
+-  for(i = 0; i < number_of_lms; i++) {
+-    ret = atomic_populate_plane(i, atomic_req);
+-    if (ret < 0) {
+-      printf("Error populating plane_id = %d\n", plane_res[i].plane->plane_id);
+-      return ret;
++int displayNode(const char* path, unsigned maj, unsigned min) {
++    struct stat st{};
++    if (lstat(path,&st) || !S_ISCHR(st.st_mode) ||
++        unsigned(major(st.st_rdev))!=maj || unsigned(minor(st.st_rdev))!=min) return -1;
++    const int fd = open(path,O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
++    if (fd<0) return -1;
++    struct stat actual{};
++    if (fstat(fd,&actual) || !S_ISCHR(actual.st_mode) || actual.st_rdev!=st.st_rdev ||
++        actual.st_dev!=st.st_dev || actual.st_ino!=st.st_ino) {
++        close(fd);
++        return -1;
+     }
+-  }
+-
+-  return 0;
+-
+-}
+-static int drm_enable_crtc(drmModeAtomicReqPtr atomic_req) {
+-  return setup_pipeline(atomic_req);
++    return fd;
+ }
+ 
+-static void drm_blank(minui_backend* backend __unused, bool blank) {
+-  int ret = 0;
+-
+-  if (blank == current_blank_state)
+-    return;
+-
+-  drmModeAtomicReqPtr atomic_req = drmModeAtomicAlloc();
+-  if (!atomic_req) {
+-     printf("Atomic Alloc failed\n");
+-     return;
+-  }
+-
+-  if (blank)
+-    ret = drm_disable_crtc(atomic_req);
+-  else
+-    ret = drm_enable_crtc(atomic_req);
+-
+-  if (!ret)
+-    ret = drmModeAtomicCommit(drm_fd, atomic_req, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
+-
+-  if (!ret) {
+-    printf("Atomic Commit succeed");
+-    current_blank_state = blank;
+-  } else {
+-    printf("Atomic Commit failed, rc = %d\n", ret);
+-  }
+-
+-  drmModeAtomicFree(atomic_req);
+-
++bool internal(const drm_mode_get_connector& c) {
++    return c.connection==1 && c.count_modes && c.count_modes<=256 && c.count_encoders<=32 &&
++           (c.connector_type==DRM_MODE_CONNECTOR_DSI);
+ }
+ 
+-static void drm_destroy_surface(struct drm_surface *surface) {
+-    if(!surface) return;
+-
+-    if (surface->base.data) {
+-        munmap(surface->base.data, surface->base.row_bytes * surface->base.height);
+-    }
+-
+-    if (surface->fb_id) {
+-        int ret = drmModeRmFB(drm_fd, surface->fb_id);
+-        if (ret) {
+-            printf("drmModeRmFB failed ret=%d\n", ret);
++// Keep the active internal route if present. Never reuse some other live CRTC.
++bool findMode(int fd, drm_mode_crtc& scan, uint32_t& connector) {
++    uint32_t crtcs[32]{}, connectors[32]{};
++    drm_mode_card_res r{};
++    r.count_crtcs=r.count_connectors=32;
++    r.crtc_id_ptr=uintptr_t(crtcs);
++    r.connector_id_ptr=uintptr_t(connectors);
++    if (ioctl(fd,DRM_IOCTL_MODE_GETRESOURCES,&r) || !r.count_crtcs ||
++        !r.count_connectors || r.count_crtcs>32 || r.count_connectors>32) return false;
++    for (unsigned i=0; i<r.count_connectors; ++i) {
++        drm_mode_get_connector c{};
++        c.connector_id=connectors[i];
++        if (!c.connector_id || ioctl(fd,DRM_IOCTL_MODE_GETCONNECTOR,&c) || !internal(c)) continue;
++        drm_mode_modeinfo modes[256]{};
++        uint32_t encoders[32]{};
++        c.count_props=0;
++        c.count_modes=256;
++        c.count_encoders=32;
++        c.modes_ptr=uintptr_t(modes);
++        c.encoders_ptr=uintptr_t(encoders);
++        if (ioctl(fd,DRM_IOCTL_MODE_GETCONNECTOR,&c) || !internal(c) ||
++            c.connector_id!=connectors[i]) continue;
++        const drm_mode_modeinfo* preferred=nullptr;
++        for (unsigned j=0; j<c.count_modes; ++j) {
++            if (!dimensions(modes[j].hdisplay,modes[j].vdisplay)) continue;
++            if (!preferred) preferred=&modes[j];
++            if (modes[j].type & DRM_MODE_TYPE_PREFERRED) { preferred=&modes[j]; break; }
+         }
+-    }
+-
+-    if (surface->handle) {
+-        drm_gem_close gem_close = {};
+-        gem_close.handle = surface->handle;
+-
+-        int ret = drmIoctl(drm_fd, DRM_IOCTL_GEM_CLOSE, &gem_close);
+-        if (ret) {
+-            printf("DRM_IOCTL_GEM_CLOSE failed ret=%d\n", ret);
++        for (unsigned j=0; j<=c.count_encoders; ++j) {
++            drm_mode_get_encoder enc{};
++            enc.encoder_id=j==0 ? c.encoder_id : encoders[j-1];
++            if (!enc.encoder_id || (j && c.encoder_id==enc.encoder_id) ||
++                ioctl(fd,DRM_IOCTL_MODE_GETENCODER,&enc)) continue;
++            for (unsigned k=0; k<r.count_crtcs; ++k) {
++                if (!crtcs[k] || !(enc.possible_crtcs & (1u<<k)) ||
++                    (enc.crtc_id && enc.crtc_id!=crtcs[k])) continue;
++                drm_mode_crtc chosen{};
++                chosen.crtc_id=crtcs[k];
++                if (ioctl(fd,DRM_IOCTL_MODE_GETCRTC,&chosen) || chosen.crtc_id!=crtcs[k]) continue;
++                if (chosen.mode_valid) {
++                    if (c.encoder_id!=enc.encoder_id || !enc.crtc_id ||
++                        !dimensions(chosen.mode.hdisplay,chosen.mode.vdisplay)) continue;
++                } else {
++                    if (!preferred) continue;
++                    chosen.mode=*preferred;
++                }
++                connector=c.connector_id;
++                scan.crtc_id=chosen.crtc_id;
++                scan.mode=chosen.mode;
++                scan.mode_valid=scan.count_connectors=1;
++                scan.set_connectors_ptr=uintptr_t(&connector);
++                return true;
++            }
+         }
+     }
+-
+-    free(surface);
++    return false;
+ }
+ 
+-static int drm_format_to_bpp(uint32_t format) {
+-    switch(format) {
+-        case DRM_FORMAT_ABGR8888:
+-        case DRM_FORMAT_BGRA8888:
+-        case DRM_FORMAT_RGBX8888:
+-        case DRM_FORMAT_RGBA8888:
+-        case DRM_FORMAT_BGRX8888:
+-        case DRM_FORMAT_XBGR8888:
+-        case DRM_FORMAT_ARGB8888:
+-        case DRM_FORMAT_XRGB8888:
+-            return 32;
+-        case DRM_FORMAT_RGB565:
+-            return 16;
+-        default:
+-            printf("Unknown format %d\n", format);
+-            return 32;
+-    }
+-}
+-
+-static drm_surface *drm_create_surface(int width, int height) {
+-    uint32_t format;
+-    __u32 base_format;
+-    int ret;
+-
+-    drm_surface* surface = static_cast<drm_surface*>(calloc(1, sizeof(*surface)));
+-    if (!surface) {
+-        printf("Can't allocate memory\n");
+-        return nullptr;
+-    }
+-
+-#if defined(RECOVERY_ABGR)
+-    format = DRM_FORMAT_RGBA8888;
+-    base_format = GGL_PIXEL_FORMAT_RGBA_8888;
+-    printf("setting DRM_FORMAT_RGBA8888 and GGL_PIXEL_FORMAT_RGBA_8888\n");
+-#elif defined(RECOVERY_BGRA)
+-    format = DRM_FORMAT_ARGB8888;
+-    base_format = GGL_PIXEL_FORMAT_RGBA_8888;
+-    printf("setting DRM_FORMAT_ARGB8888 and GGL_PIXEL_FORMAT_RGBA_8888\n");
+-#elif defined(RECOVERY_RGBA)
+-    format = DRM_FORMAT_ABGR8888;
+-    base_format = GGL_PIXEL_FORMAT_BGRA_8888;
+-    printf("setting DRM_FORMAT_ABGR8888 and GGL_PIXEL_FORMAT_BGRA_8888, GGL_PIXEL_FORMAT may not match!\n");
+-#elif defined(RECOVERY_RGBX)
+-    format = DRM_FORMAT_XBGR8888;
+-    base_format = GGL_PIXEL_FORMAT_RGBA_8888;
+-    printf("setting DRM_FORMAT_XBGR8888 and GGL_PIXEL_FORMAT_RGBA_8888\n");
+-#else
+-    format = DRM_FORMAT_RGB565;
+-    base_format = GGL_PIXEL_FORMAT_BGRA_8888;
+-    printf("setting DRM_FORMAT_RGB565 and GGL_PIXEL_FORMAT_RGB_565\n");
+-#endif
+-
+-    drm_mode_create_dumb create_dumb = {};
+-    create_dumb.height = height;
+-    create_dumb.width = width;
+-    create_dumb.bpp = drm_format_to_bpp(format);
+-    create_dumb.flags = 0;
+-
+-    ret = drmIoctl(drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &create_dumb);
+-    if (ret) {
+-        printf("DRM_IOCTL_MODE_CREATE_DUMB failed ret=%d\n",ret);
+-        drm_destroy_surface(surface);
+-        return nullptr;
++struct Frame {
++    void* pixels=MAP_FAILED;
++    size_t bytes=0;
++    uint32_t pitch=0, handle=0, id=0;
++    off_t offset=0;
++
++    bool map(int fd, size_t length, off_t where, uint32_t row) {
++        pixels=mmap(nullptr,length,PROT_READ|PROT_WRITE,MAP_SHARED,fd,where);
++        if (pixels==MAP_FAILED) return false;
++        bytes=length;
++        offset=where;
++        pitch=row;
++        return pixels!=nullptr;
+     }
+-    surface->handle = create_dumb.handle;
+-
+-    uint32_t handles[4], pitches[4], offsets[4];
+-
+-    handles[0] = surface->handle;
+-    pitches[0] = create_dumb.pitch;
+-    offsets[0] = 0;
+ 
+-    ret = drmModeAddFB2(drm_fd, width, height,
+-            format, handles, pitches, offsets,
+-            &(surface->fb_id), 0);
+-    if (ret) {
+-        printf("drmModeAddFB2 failed ret=%d\n", ret);
+-        drm_destroy_surface(surface);
+-        return nullptr;
+-    }
+-
+-    struct drm_mode_map_dumb map_dumb = {};
+-    map_dumb.handle = create_dumb.handle;
+-    ret = drmIoctl(drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &map_dumb);
+-    if (ret) {
+-        printf("DRM_IOCTL_MODE_MAP_DUMB failed ret=%d\n",ret);
+-        drm_destroy_surface(surface);
+-        return nullptr;;
++    bool draw(size_t start, unsigned w, unsigned h, bool swap, bool black=false) const {
++        if (!pixels || pixels==MAP_FAILED || start>=bytes || start%4 || pitch%4 ||
++            pitch<4*w || uint64_t(h-1)*pitch+4*w>bytes-start) return false;
++        if (!dimensions(w,h)) return false;
++        if (black) darken(static_cast<unsigned char*>(pixels)+start,pitch);
++        else transfer(static_cast<unsigned char*>(pixels)+start,pitch,swap);
++        return true;
+     }
++};
+ 
+-    surface->base.height = height;
+-    surface->base.width = width;
+-    surface->base.row_bytes = create_dumb.pitch;
+-    surface->base.pixel_bytes = create_dumb.bpp / 8;
+-    surface->base.format = base_format;
+-    surface->base.data = (unsigned char*)
+-                         mmap(nullptr,
+-                              surface->base.height * surface->base.row_bytes,
+-                              PROT_READ | PROT_WRITE, MAP_SHARED,
+-                              drm_fd, map_dumb.offset);
+-    if (surface->base.data == MAP_FAILED) {
+-        printf("mmap() failed");
+-        drm_destroy_surface(surface);
+-        return nullptr;
++struct Display {
++    int fd=-1;
++    Frame frame[2]{};
++    unsigned w=0, h=0, front=0;
++    bool swap=false, triedSecond=false, alternate=false;
++    uint32_t crtc=0, connector=0, format=0;
++    drm_mode_modeinfo mode{};
++
++    bool allocate(unsigned index) {
++        Frame& dest=frame[index];
++        drm_mode_create_dumb b{};
++        b.width=w;
++        b.height=h;
++        b.bpp=32;
++        constexpr size_t limit=96u*1024*1024;
++        if (ioctl(fd,DRM_IOCTL_MODE_CREATE_DUMB,&b) || !b.handle ||
++            b.width!=w || b.height!=h || b.pitch<4*w || b.pitch%4 ||
++            b.pitch>65536*4 || uint64_t(b.pitch)*h>b.size || b.size>limit ||
++            (index && (b.handle==frame[0].handle || b.size>limit-frame[0].bytes)))
++            return false;
++        drm_mode_map_dumb mapping{};
++        mapping.handle=b.handle;
++        if (ioctl(fd,DRM_IOCTL_MODE_MAP_DUMB,&mapping) ||
++            mapping.offset>uint64_t(INT64_MAX) ||
++            (index && mapping.offset==uint64_t(frame[0].offset))) return false;
++        dest.handle=b.handle;
++        return dest.map(fd,size_t(b.size),off_t(mapping.offset),b.pitch);
+     }
+ 
+-    return surface;
+-}
+-
+-static drmModeCrtc *find_crtc_for_connector(int fd,
+-                            drmModeRes *resources,
+-                            drmModeConnector *connector) {
+-    drmModeEncoder *encoder;
+-    /*
+-     * Find the encoder. If we already have one, just use it.
+-     */
+-    if (connector->encoder_id) {
+-        encoder = drmModeGetEncoder(fd, connector->encoder_id);
+-    }
+-    else {
+-        encoder = nullptr;
++    int attach(Frame& dest, uint32_t fmt) {
++        drm_mode_fb_cmd2 add{};
++        add.width=w;
++        add.height=h;
++        add.handles[0]=dest.handle;
++        add.pitches[0]=dest.pitch;
++        add.pixel_format=fmt;
++        if (ioctl(fd,DRM_IOCTL_MODE_ADDFB2,&add)) return errno ? errno : EIO;
++        if (!add.fb_id) return EIO;
++        dest.id=add.fb_id;
++        return 0;
+     }
+ 
+-    int32_t crtc;
+-    if (encoder && encoder->crtc_id) {
+-        crtc = encoder->crtc_id;
+-        drmModeFreeEncoder(encoder);
+-        return drmModeGetCrtc(fd, crtc);
++    int commit(unsigned index) const {
++        // Re-create the pointer each time. Never store the address of an old
++        // stack variable or rely on the kernel leaving an ioctl input intact.
++        uint32_t route=connector;
++        drm_mode_crtc scan{};
++        scan.crtc_id=crtc;
++        scan.mode=mode;
++        scan.mode_valid=scan.count_connectors=1;
++        scan.set_connectors_ptr=uintptr_t(&route);
++        scan.fb_id=frame[index].id;
++        if (ioctl(fd,DRM_IOCTL_MODE_SETCRTC,&scan)) return errno ? errno : EIO;
++        return 0;
+     }
+ 
+-    /*
+-     * Didn't find anything, try to find a crtc and encoder combo.
+-     */
+-    crtc = -1;
+-    for (int i = 0; i < connector->count_encoders; i++) {
+-        encoder = drmModeGetEncoder(fd, connector->encoders[i]);
+-
+-        if (encoder) {
+-            for (int j = 0; j < resources->count_crtcs; j++) {
+-                if (!(encoder->possible_crtcs & (1 << j)))
+-                    continue;
+-                crtc = resources->crtcs[j];
+-                break;
+-            }
+-            if (crtc >= 0) {
+-                drmModeFreeEncoder(encoder);
+-                return drmModeGetCrtc(fd, crtc);
++    bool drm() {
++        drm_mode_crtc scan{};
++        if (!findMode(fd,scan,connector)) return false;
++        crtc=scan.crtc_id;
++        mode=scan.mode;
++        w=mode.hdisplay;
++        h=mode.vdisplay;
++        if (!allocate(0)) return false;
++
++        // Preserve the R5.16 initial KMS format order and route.
++        static constexpr uint32_t formats[]={DRM_FORMAT_XRGB8888, DRM_FORMAT_ABGR8888,
++                                             DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888};
++        for (auto fmt : formats) {
++            const int added=attach(frame[0],fmt);
++            if (added==EINVAL || added==EOPNOTSUPP) continue;
++            if (added) return false;
++            swap=fmt==DRM_FORMAT_ABGR8888 || fmt==DRM_FORMAT_XBGR8888;
++            if (!frame[0].draw(0,w,h,swap)) return false;
++            const int result=commit(0);
++            if (!result) {
++                format=fmt;
++                return true;
+             }
++            if (result!=EINVAL && result!=EOPNOTSUPP) return false;
+         }
++        return false;
+     }
+-    return nullptr;
+-}
+-
+-static drmModeConnector *find_used_connector_by_type(int fd,
+-                                 drmModeRes *resources,
+-                                 unsigned type) {
+-    for (int i = 0; i < resources->count_connectors; i++) {
+-        drmModeConnector* connector = drmModeGetConnector(fd, resources->connectors[i]);
+-        if (connector) {
+-            if ((connector->connector_type == type) &&
+-                    (connector->connection == DRM_MODE_CONNECTED) &&
+-                    (connector->count_modes > 0))
+-                return connector;
+ 
+-            drmModeFreeConnector(connector);
++    bool refresh(bool black=false) {
++        if (fd<0 || !format) return false;
++        // Only on the first changed screen, try one more linear buffer. No
++        // further buffer registrations or mappings regardless of the outcome.
++        if (!triedSecond) {
++            triedSecond=true;
++            alternate=allocate(1) && attach(frame[1],format)==0 &&
++                      frame[1].id!=frame[0].id;
+         }
++        if (alternate) {
++            const unsigned back=front^1u;
++            if (!frame[back].draw(0,w,h,swap,black)) return false;
++            const int result=commit(back);
++            if (!result) {
++                front=back;
++                return true;
++            }
++            if (result!=EINVAL && result!=EOPNOTSUPP) return false;
++            alternate=false;
++        }
++        // Driver rejected the additional buffer. Redraw the last accepted
++        // mapping and explicitly request a commit on the same internal route.
++        return frame[front].draw(0,w,h,swap,black) && commit(front)==0;
+     }
+-    return nullptr;
+-}
+-
+-static drmModeConnector *find_first_connected_connector(int fd,
+-                             drmModeRes *resources) {
+-    for (int i = 0; i < resources->count_connectors; i++) {
+-        drmModeConnector* connector = drmModeGetConnector(fd, resources->connectors[i]);
+-        if (connector) {
+-            if ((connector->count_modes > 0) &&
+-                    (connector->connection == DRM_MODE_CONNECTED))
+-                return connector;
+ 
+-            drmModeFreeConnector(connector);
++    void discardFailed() {
++        for (auto& f : frame) {
++            if (f.pixels!=MAP_FAILED) munmap(f.pixels,f.bytes);
+         }
++        if (fd>=0) close(fd);
++        *this=Display{};
+     }
+-    return nullptr;
+-}
+-
+-static drmModeConnector *find_main_monitor(int fd, drmModeRes *resources,
+-        uint32_t *mode_index) {
+-    /* Look for LVDS/eDP/DSI connectors. Those are the main screens. */
+-    unsigned kConnectorPriority[] = {
+-        DRM_MODE_CONNECTOR_LVDS,
+-        DRM_MODE_CONNECTOR_eDP,
+-        DRM_MODE_CONNECTOR_DSI,
+-    };
+-
+-    drmModeConnector *main_monitor_connector = nullptr;
+-    unsigned i = 0;
+-    do {
+-        main_monitor_connector = find_used_connector_by_type(fd,
+-                                         resources,
+-                                         kConnectorPriority[i]);
+-        i++;
+-    } while (!main_monitor_connector && i < ARRAY_SIZE(kConnectorPriority));
+ 
+-    /* If we didn't find a connector, grab the first one that is connected. */
+-    if (!main_monitor_connector)
+-        main_monitor_connector =
+-                find_first_connected_connector(fd, resources);
++};
+ 
+-    /* If we still didn't find a connector, give up and return. */
+-    if (!main_monitor_connector)
++Display held;
++bool fault=false;
++// PDX256 stage 1. While the screen is off the canvas goes on being drawn
++// and nothing of it is shown. Screen off comes from the input thread and
++// frames from the drawing thread, hence the lock.
++bool dark=false;
++std::mutex guard;
++GRSurface* bridgeInit(minui_backend*) {
++    if (held.fd>=0) return fault ? nullptr : &surface;
++    held.fd=displayNode("/dev/dri/card0",226,0);
++    if (held.fd<0 || !held.drm()) {
++        held.discardFailed();
+         return nullptr;
+-
+-    *mode_index = 0;
+-    for (int modes = 0; modes < main_monitor_connector->count_modes; modes++) {
+-        if (main_monitor_connector->modes[modes].type &
+-                DRM_MODE_TYPE_PREFERRED) {
+-            *mode_index = modes;
+-            break;
+-        }
+     }
+-
+-    return main_monitor_connector;
++    fault=false;
++    dark=false;
++    return &surface;
+ }
+ 
+-static void disable_non_main_crtcs(int fd,
+-                    drmModeRes *resources,
+-                    drmModeCrtc* main_crtc) {
+-  uint32_t prop_id;
+-  drmModeAtomicReqPtr atomic_req = drmModeAtomicAlloc();
+-  for (int i = 0; i < resources->count_connectors; i++) {
+-    drmModeConnector* connector = drmModeGetConnector(fd, resources->connectors[i]);
+-    drmModeCrtc* crtc = find_crtc_for_connector(fd, resources, connector);
+-    if (crtc->crtc_id != main_crtc->crtc_id) {
+-      // Switching to atomic commit. Given only crtc, we can only set ACTIVE = 0
+-      // to disable any Nonmain CRTCs
+-      find_prop_id(&crtc_res, crtc, Crtc, crtc->crtc_id, "ACTIVE", prop_id);
+-      if (prop_id == 0)
+-        return;
+-
+-      if (drmModeAtomicAddProperty(atomic_req, main_monitor_crtc->crtc_id, prop_id, 0) < 0)
+-        return;
+-
++GRSurface* bridgeFlip(minui_backend*) {
++    // gr_flip() always dereferences the returned surface. Stop issuing
++    // commits after a fault, keeping the previously allocated canvas valid.
++    std::lock_guard<std::mutex> lock(guard);
++    if (!dark && !fault && !held.refresh()) {
++        fault=true;
++        fprintf(stderr,"PDX256 display commit stopped\n");
+     }
+-    drmModeFreeCrtc(crtc);
+-  }
+-  if (drmModeAtomicCommit(drm_fd, atomic_req,DRM_MODE_ATOMIC_ALLOW_MODESET, NULL))
+-    printf("Atomic Commit failed in DisableNonMainCrtcs\n");
+-
+-  drmModeAtomicFree(atomic_req);
++    return &surface;
+ }
+ 
+-static void update_plane_fb() {
+-  uint32_t i, prop_id;
+-
+-  /* Set atomic req */
+-  drmModeAtomicReqPtr atomic_req = drmModeAtomicAlloc();
+-  if (!atomic_req) {
+-     printf("Atomic Alloc failed. Could not update fb_id\n");
+-     return;
+-  }
+-
+-  /* Add conn-crtc association property required
+-   * for driver to recognize quadpipe topology.
+-   */
+-  add_prop(&conn_res, connector, Connector, main_monitor_connector->connector_id,
+-           "CRTC_ID", main_monitor_crtc->crtc_id);
+-
+-  /* Add property */
+-  for(i = 0; i < number_of_lms; i++)
+-    drmModeAtomicAddProperty(atomic_req, plane_res[i].plane->plane_id,
+-                             fb_prop_id, drm_surfaces[current_buffer]->fb_id);
+-
+-  /* Commit changes */
+-  int32_t ret;
+-  ret = drmModeAtomicCommit(drm_fd, atomic_req,
+-                 DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
+-
+-  drmModeAtomicFree(atomic_req);
+-
+-  if (ret)
+-    printf("Atomic commit failed ret=%d\n", ret);
+-
+-}
+-
+-static GRSurface* drm_init(minui_backend* backend __unused) {
+-  drmModeRes* res = nullptr;
+-
+-  spr_enabled = android::base::GetIntProperty("vendor.display.enable_spr", 0);
+-  /* Consider DRM devices in order. */
+-  for (int i = 0; i < DRM_MAX_MINOR; i++) {
+-    char* dev_name;
+-    int ret = asprintf(&dev_name, DRM_DEV_NAME, DRM_DIR_NAME, i);
+-    if (ret < 0) continue;
+-
+-    drm_fd = open(dev_name, O_RDWR, 0);
+-    free(dev_name);
+-    if (drm_fd < 0) continue;
+-
+-    uint64_t cap = 0;
+-    /* We need dumb buffers. */
+-    ret = drmGetCap(drm_fd, DRM_CAP_DUMB_BUFFER, &cap);
+-    if (ret || cap == 0) {
+-      close(drm_fd);
+-      continue;
+-
++void bridgeBlank(minui_backend*, bool blank) {
++    std::lock_guard<std::mutex> lock(guard);
++    if (fault || held.fd<0 || dark==blank) return;
++    dark=blank;
++    fprintf(stderr,"PDX256 screen %s\n",blank ? "off" : "on");
++    if (!held.refresh(blank)) {
++        fault=true;
++        fprintf(stderr,"PDX256 display commit stopped\n");
+     }
+-    res = drmModeGetResources(drm_fd);
+-    if (!res) {
+-      close(drm_fd);
+-      continue;
+-    }
+-
+-    /* Use this device if it has at least one connected monitor. */
+-    if (res->count_crtcs > 0 && res->count_connectors > 0) {
+-      if (find_first_connected_connector(drm_fd, res)) break;
+-    }
+-
+-    drmModeFreeResources(res);
+-    close(drm_fd);
+-    res = nullptr;
+-  }
+-
+-  if (drm_fd < 0 || res == nullptr) {
+-    perror("cannot find/open a drm device");
+-    return nullptr;
+-  }
+-
+-  uint32_t selected_mode;
+-  main_monitor_connector = find_main_monitor(drm_fd, res, &selected_mode);
+-
+-  if (!main_monitor_connector) {
+-    printf("main_monitor_connector not found\n");
+-    drmModeFreeResources(res);
+-    close(drm_fd);
+-    return nullptr;
+-  }
+-
+-  main_monitor_crtc = find_crtc_for_connector(drm_fd, res, main_monitor_connector);
+-
+-  if (!main_monitor_crtc) {
+-    printf("main_monitor_crtc not found\n");
+-    drmModeFreeResources(res);
+-    close(drm_fd);
+-    return nullptr;
+-  }
+-
+-  disable_non_main_crtcs(drm_fd, res, main_monitor_crtc);
+-
+-  main_monitor_crtc->mode = main_monitor_connector->modes[selected_mode];
+-
+-  int width = main_monitor_crtc->mode.hdisplay;
+-  int height = main_monitor_crtc->mode.vdisplay;
+-
+-  printf("width: %d, height: %d\n", width, height);
+-
+-  drmModeFreeResources(res);
+-
+-  drm_surfaces[0] = drm_create_surface(width, height);
+-  drm_surfaces[1] = drm_create_surface(width, height);
+-  if (!drm_surfaces[0] || !drm_surfaces[1]) {
+-    drm_destroy_surface(drm_surfaces[0]);
+-    drm_destroy_surface(drm_surfaces[1]);
+-    drmModeFreeResources(res);
+-    close(drm_fd);
+-    return nullptr;
+-  }
+-
+-  draw_buf = (GRSurface *)malloc(sizeof(GRSurface));
+-  if (!draw_buf) {
+-    printf("failed to alloc draw_buf\n");
+-    drm_destroy_surface(drm_surfaces[0]);
+-    drm_destroy_surface(drm_surfaces[1]);
+-    drmModeFreeResources(res);
+-    close(drm_fd);
+-    return nullptr;
+-  }
+-
+-  memcpy(draw_buf, &drm_surfaces[0]->base, sizeof(GRSurface));
+-  draw_buf->data = (unsigned char *)calloc(draw_buf->height * draw_buf->row_bytes, 1);
+-  if (!draw_buf->data) {
+-    printf("failed to alloc draw_buf surface\n");
+-    free(draw_buf);
+-    drm_destroy_surface(drm_surfaces[0]);
+-    drm_destroy_surface(drm_surfaces[1]);
+-    drmModeFreeResources(res);
+-    close(drm_fd);
+-    return nullptr;
+-  }
+-
+-  current_buffer = 0;
+-
+-  drmSetClientCap(drm_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
+-  drmSetClientCap(drm_fd, DRM_CLIENT_CAP_ATOMIC, 1);
+-
+- /* Get possible plane_ids */
+-  drmModePlaneRes *plane_options = drmModeGetPlaneResources(drm_fd);
+-  if (!plane_options || !plane_options->planes || (plane_options->count_planes < number_of_lms))
+-    return NULL;
+-
+-  /* Set crtc resources */
+-  crtc_res.props = drmModeObjectGetProperties(drm_fd,
+-                      main_monitor_crtc->crtc_id,
+-                      DRM_MODE_OBJECT_CRTC);
+-
+-  if (!crtc_res.props)
+-    return NULL;
+-
+-  crtc_res.props_info = static_cast<drmModePropertyRes **>
+-                           (calloc(crtc_res.props->count_props,
+-                           sizeof(crtc_res.props_info)));
+-  if (!crtc_res.props_info)
+-    return NULL;
+-  else
+-    for (int j = 0; j < (int)crtc_res.props->count_props; ++j) {
+-      crtc_res.props_info[j] = drmModeGetProperty(drm_fd,
+-                                   crtc_res.props->props[j]);
+-      /* Get spr property name */
+-      if (!strcmp(crtc_res.props_info[j]->name, "SDE_SPR_INIT_CFG_V1") ||
+-          !strcmp(crtc_res.props_info[j]->name, "SDE_SPR_INIT_CFG_V2")) {
+-        spr_prop_name = crtc_res.props_info[j]->name;
+-      }
+-    }
+-
+-  /* Set connector resources */
+-  conn_res.props = drmModeObjectGetProperties(drm_fd,
+-                     main_monitor_connector->connector_id,
+-                     DRM_MODE_OBJECT_CONNECTOR);
+-  if (!conn_res.props)
+-    return NULL;
+-
+-  conn_res.props_info = static_cast<drmModePropertyRes **>
+-                         (calloc(conn_res.props->count_props,
+-                         sizeof(conn_res.props_info)));
+-  if (!conn_res.props_info)
+-    return NULL;
+-  else {
+-    for (int j = 0; j < (int)conn_res.props->count_props; ++j) {
+-      conn_res.props_info[j] = drmModeGetProperty(drm_fd,
+-                                 conn_res.props->props[j]);
+-
+-      /* Get preferred mode information and extract the
+-       * number of layer mixers needed from the topology name.
+-       */
+-      if (!strcmp(conn_res.props_info[j]->name, "mode_properties")) {
+-        number_of_lms = get_topology_lm_number(drm_fd, conn_res.props->prop_values[j]);
+-        printf("number of lms in topology %d\n", number_of_lms);
+-      }
+-    }
+-  }
+-
+-  /* Set plane resources */
+-  for(uint32_t i = 0; i < number_of_lms; ++i) {
+-    plane_res[i].plane = drmModeGetPlane(drm_fd, plane_options->planes[i]);
+-    if (!plane_res[i].plane)
+-      return NULL;
+-  }
+-
+-  for (uint32_t i = 0; i < number_of_lms; ++i) {
+-    struct Plane *obj = &plane_res[i];
+-    unsigned int j;
+-    obj->props = drmModeObjectGetProperties(drm_fd, obj->plane->plane_id,
+-                    DRM_MODE_OBJECT_PLANE);
+-    if (!obj->props)
+-      continue;
+-    obj->props_info = static_cast<drmModePropertyRes **>
+-                         (calloc(obj->props->count_props, sizeof(*obj->props_info)));
+-    if (!obj->props_info)
+-      continue;
+-    for (j = 0; j < obj->props->count_props; ++j)
+-      obj->props_info[j] = drmModeGetProperty(drm_fd, obj->props->props[j]);
+-  }
+-
+-  drmModeFreePlaneResources(plane_options);
+-  plane_options = NULL;
+-
+-  /* Setup spr blob id if enabled */
+-  if (spr_enabled) {
+-    if (SetupSprBlob(drm_fd, spr_prop_name, &crtc_res.spr_blob_id)) {
+-      return NULL;
+-    }
+-  }
+-
+-  /* Setup pipe and blob_id */
+-  if (drmModeCreatePropertyBlob(drm_fd, &main_monitor_crtc->mode, sizeof(drmModeModeInfo),
+-      &crtc_res.mode_blob_id)) {
+-    printf("failed to create mode blob\n");
+-    return NULL;
+-  }
+-
+-  /* Save fb_prop_id*/
+-  uint32_t prop_id;
+-  prop_id = find_plane_prop_id(plane_res[0].plane->plane_id, "FB_ID", plane_res);
+-  fb_prop_id = prop_id;
+-
+-  drm_blank(nullptr, false);
+-
+-  return draw_buf;
+-}
+-
+-static GRSurface* drm_flip(minui_backend* backend __unused) {
+-    memcpy(drm_surfaces[current_buffer]->base.data,
+-            draw_buf->data, draw_buf->height * draw_buf->row_bytes);
+-    update_plane_fb();
+-    current_buffer = 1 - current_buffer;
+-    return draw_buf;
+-}
+-
+-static void drm_exit(minui_backend* backend __unused) {
+-    drm_blank(nullptr, true);
+-    drmModeDestroyPropertyBlob(drm_fd, crtc_res.mode_blob_id);
+-    drm_destroy_surface(drm_surfaces[0]);
+-    drm_destroy_surface(drm_surfaces[1]);
+-    close(drm_fd);
+-    drm_fd = -1;
+ }
++void bridgeExit(minui_backend*) { held.discardFailed(); }
++minui_backend backend{bridgeInit,bridgeFlip,bridgeBlank,bridgeExit};
++} // namespace
+ 
+-static minui_backend drm_backend = {
+-    .init = drm_init,
+-    .flip = drm_flip,
+-    .blank = drm_blank,
+-    .exit = drm_exit,
+-};
+-
+-minui_backend* open_drm() {
+-    return &drm_backend;
+-}
++minui_backend* open_drm() { return &backend; }
+diff --git a/bootable/recovery/minuitwrp/resources.cpp b/bootable/recovery/minuitwrp/resources.cpp
+index 2db6536d1..c2ee1aff7 100644
+--- a/bootable/recovery/minuitwrp/resources.cpp
++++ b/bootable/recovery/minuitwrp/resources.cpp
+@@ -378,90 +378,59 @@ void res_free_surface(gr_surface surface) {
+     }
+ }
+ 
+-// Scale image function
+-int res_scale_surface(gr_surface source, gr_surface* destination, float scale_w, float scale_h) {
+-    GGLContext *gl = NULL;
+-    GGLSurface* sc_mem_surface = NULL;
+-    *destination = NULL;
+-    GGLSurface *surface = (GGLSurface*)source;
+-    int w = gr_get_width(source), h = gr_get_height(source);
+-    int sx = 0, sy = 0, dx = 0, dy = 0;
+-    float dw = (float)w * scale_w;
+-    float dh = (float)h * scale_h;
+-
+-    // Create a new surface that is the appropriate size
+-    sc_mem_surface = init_display_surface((int)dw, (int)dh);
+-    if (!sc_mem_surface) {
+-        printf("gr_scale_surface failed to init_display_surface\n");
+-        return -1;
+-    }
+-    sc_mem_surface->format = surface->format;
+-
+-    // Initialize the context
+-    gglInit(&gl);
+-    gl->colorBuffer(gl, sc_mem_surface);
+-    gl->activeTexture(gl, 0);
+-
+-    // Enable or disable blending based on source surface format
+-    if (surface->format == GGL_PIXEL_FORMAT_RGBX_8888) {
+-        gl->disable(gl, GGL_BLEND);
+-    } else {
+-        gl->enable(gl, GGL_BLEND);
+-        gl->blendFunc(gl, GGL_ONE, GGL_ZERO);
+-    }
+ 
+-    // Bind our source surface to the context
+-    gl->bindTexture(gl, surface);
+-
+-    // Deal with the scaling
+-    gl->texParameteri(gl, GGL_TEXTURE_2D, GGL_TEXTURE_MIN_FILTER, GGL_LINEAR);
+-    gl->texParameteri(gl, GGL_TEXTURE_2D, GGL_TEXTURE_MAG_FILTER, GGL_LINEAR);
+-    gl->texParameteri(gl, GGL_TEXTURE_2D, GGL_TEXTURE_WRAP_S, GGL_CLAMP);
+-    gl->texParameteri(gl, GGL_TEXTURE_2D, GGL_TEXTURE_WRAP_T, GGL_CLAMP);
+-    gl->texEnvi(gl, GGL_TEXTURE_ENV, GGL_TEXTURE_ENV_MODE, GGL_REPLACE);
+-    gl->texGeni(gl, GGL_S, GGL_TEXTURE_GEN_MODE, GGL_AUTOMATIC);
+-    gl->texGeni(gl, GGL_T, GGL_TEXTURE_GEN_MODE, GGL_AUTOMATIC);
+-    gl->enable(gl, GGL_TEXTURE_2D);
+-
+-    int32_t grad[8];
+-    memset(grad, 0, sizeof(grad));
+-    // s, dsdx, dsdy, scale, t, dtdx, dtdy, tscale   <- this is wrong!
+-    // This api uses block floating-point for S and T texture coordinates.
+-    // All values are given in 16.16, scaled by 'scale'. In other words,
+-    // set scale to 0, for 16.16 values.
+-
+-    // s, dsdx, dsdy, t, dtdx, dtdy, sscale, tscale
+-    float dsdx = (float)w / dw;
+-    float dtdy = (float)h / dh;
+-    grad[0] = ((float)sx - (dsdx * dx)) * 65536;
+-    grad[1] = dsdx * 65536;
+-    grad[3] = ((float)sy - (dtdy * dy)) * 65536;
+-    grad[5] = dtdy * 65536;
+-//    printf("blit: w=%d h=%d dx=%d dy=%d dw=%f dh=%f dsdx=%f dtdy=%f s0=%x dsdx=%x t0=%x dtdy=%x\n",
+-//                    w,   h,    dx,   dy,   dw,   dh,   dsdx,   dtdy, grad[0], grad[1], grad[3], grad[5]);
+-    gl->texCoordGradScale8xv(gl, 0 /*tmu*/, grad);
+-
+-    // draw / scale the source surface to our target context
+-    gl->recti(gl, dx, dy, dx + dw, dy + dh);
+-    gglUninit(gl);
+-    gl = NULL;
+-    // put the scaled surface in our destination
+-    *destination = (gr_surface*) sc_mem_surface;
+-    // free memory used in the source
++// PDX256 R5.28, 2026-12-20. The image source is retained on failure.
++// Sample around pixel centres and interpolate colour weighted by coverage.
++int res_scale_surface(gr_surface source,gr_surface* destination,float scale_w,float scale_h) {
++    if (!destination) return -1;
++    *destination=nullptr;
++    const auto* s=static_cast<const GGLSurface*>(source);
++    if (!s || s->version!=sizeof(*s) || !s->data || !s->width || !s->height ||
++        s->width>4096 || s->height>4096 || s->stride<int(s->width) || s->stride>4096 ||
++        (s->format!=GGL_PIXEL_FORMAT_RGBA_8888 && s->format!=GGL_PIXEL_FORMAT_RGBX_8888)) return -1;
++    const float fx=s->width*scale_w, fy=s->height*scale_h;
++    if (!(fx>=1 && fx<=4096 && fy>=1 && fy<=4096)) return -1;
++    const unsigned w=static_cast<unsigned>(fx), h=static_cast<unsigned>(fy);
++    if (w==s->width && h==s->height) { *destination=source; return 0; }
++    GGLSurface* d=init_display_surface(w,h);
++    if (!d) return -1;
++    d->format=s->format;
++    auto position=[](unsigned i,unsigned from,unsigned to) {
++        const int n=int(((2*i+1)*from*128u)/to)-128;
++        const int hi=int((from-1)*256u);
++        return unsigned(n<0?0:n>hi?hi:n);
++    };
++    for (unsigned y=0;y<h;++y) {
++        const unsigned vy=position(y,s->height,h), y0=vy>>8, ty=vy&255;
++        const unsigned y1=y0+unsigned(y0+1<s->height);
++        const unsigned char* a=s->data+size_t(y0)*s->stride*4;
++        const unsigned char* b=s->data+size_t(y1)*s->stride*4;
++        for (unsigned x=0;x<w;++x) {
++            const unsigned vx=position(x,s->width,w), x0=vx>>8, tx=vx&255;
++            const unsigned x1=x0+unsigned(x0+1<s->width);
++            const unsigned char* p[4]={a+x0*4,a+x1*4,b+x0*4,b+x1*4};
++            unsigned weights[4]={(256-tx)*(256-ty),tx*(256-ty),(256-tx)*ty,tx*ty};
++            unsigned alpha=0;
++            for (unsigned i=0;i<4;++i) {
++                weights[i]*=(s->format==GGL_PIXEL_FORMAT_RGBX_8888?255u:p[i][3]);
++                alpha+=weights[i];
++            }
++            unsigned char* out=d->data+(size_t(y)*w+x)*4;
++            for (unsigned c=0;c<3;++c) {
++                unsigned sum=0;
++                for (unsigned i=0;i<4;++i) sum+=weights[i]*p[i][c];
++                out[c]=alpha ? static_cast<unsigned char>((sum+alpha/2)/alpha):0;
++            }
++            out[3]=static_cast<unsigned char>((alpha+32768u)>>16);
++        }
++    }
++    *destination=d;
+     res_free_surface(source);
+-    source = NULL;
+     return 0;
+ }
+ 
++// pdx256: OrangeFox's interface asks which pixel order the surfaces it makes
++// itself should carry. This renderer draws RGBA and RGBX surfaces only.
+ int res_get_pixel_format(void) {
+-#if defined(RECOVERY_ABGR)
+-    return GGL_PIXEL_FORMAT_RGBA_8888;
+-#elif defined(RECOVERY_BGRA)
+     return GGL_PIXEL_FORMAT_RGBA_8888;
+-#elif defined(RECOVERY_RGBA)
+-    return GGL_PIXEL_FORMAT_BGRA_8888;
+-#elif defined(RECOVERY_RGBX)
+-    return GGL_PIXEL_FORMAT_RGBA_8888;
+-#endif
+-    return GGL_PIXEL_FORMAT_BGRA_8888;
+ }
+diff --git a/bootable/recovery/minuitwrp/truetype.cpp b/bootable/recovery/minuitwrp/truetype.cpp
+index d224fbb12..272667359 100644
+--- a/bootable/recovery/minuitwrp/truetype.cpp
++++ b/bootable/recovery/minuitwrp/truetype.cpp
+@@ -136,7 +136,7 @@ void* twrpTruetype::gr_ttf_loadFont(const char *filename, int size, int dpi) {
+ 	pthread_mutex_init(&res->mutex, 0);
+ 
+ 	key = new TrueTypeFontKey;
+-	key->path = strdup(filename);
++	key->path = fontFileName;
+ 	key->size = size;
+ 	key->dpi = dpi;
+ 
+@@ -185,6 +185,7 @@ void twrpTruetype::gr_ttf_freeFont(void *font) {
+ 	TrueTypeFont *d = (TrueTypeFont *)font;
+ 	if(--d->refcount == 0)
+ 	{
++		font_data.fonts.erase(*d->key);
+ 		delete d->key;
+ 
+ 		FT_Done_Face(d->face);
+@@ -203,9 +204,7 @@ void twrpTruetype::gr_ttf_freeFont(void *font) {
+ 
+ 		pthread_mutex_destroy(&d->mutex);
+ 
+-		TrueTypeFontMap::iterator trueTypeFontIt = font_data.fonts.find(*(d->key));
+ 		delete d;
+-		font_data.fonts.erase(trueTypeFontIt);
+ 
+ 	}
+ 
+@@ -254,30 +253,23 @@ TrueTypeCacheEntry* twrpTruetype::gr_ttf_glyph_cache_get(TrueTypeFont *font, int
+ }
+ 
+ int twrpTruetype::gr_ttf_copy_glyph_to_surface(GGLSurface *dest, FT_BitmapGlyph glyph, int offX, int offY, int base) {
+-	unsigned y;
+-	uint8_t *src_itr = glyph->bitmap.buffer;
+-	uint8_t *dest_itr = dest->data;
++    // Clip the glyph's actual bitmap including negative bearings and descenders.
++    if (!dest || !dest->data || !glyph || dest->width>16384 || dest->height>4096 ||
++        dest->stride<int(dest->width) || dest->stride>16384) return -1;
++    const auto& bm=glyph->bitmap;
++    if (bm.pixel_mode!=FT_PIXEL_MODE_GRAY || !bm.buffer || bm.width>16384 || bm.rows>4096 ||
++        bm.pitch<int(bm.width) || bm.pitch>16384) return -1;
++    const int64_t x=int64_t(offX)+glyph->left;
++    const int64_t y=int64_t(offY)+base-glyph->top;
++    const int64_t left=std::max<int64_t>(0,-x), top=std::max<int64_t>(0,-y);
++    const int64_t right=std::min<int64_t>(bm.width,int64_t(dest->width)-x);
++    const int64_t bottom=std::min<int64_t>(bm.rows,int64_t(dest->height)-y);
++    if (left>=right || top>=bottom) return 0;
++    for (int64_t row=top;row<bottom;++row)
++        memcpy(dest->data+size_t(y+row)*dest->stride+size_t(x+left),
++               bm.buffer+size_t(row)*bm.pitch+size_t(left),size_t(right-left));
++    return 0;
+ 
+-	if(glyph->bitmap.pixel_mode != FT_PIXEL_MODE_GRAY)
+-	{
+-		fprintf(stderr, "Unsupported pixel mode in FT_BitmapGlyph %d\n", glyph->bitmap.pixel_mode);
+-		return -1;
+-	}
+-
+-	dest_itr += (offY + base - glyph->top)*dest->stride + (offX + glyph->left);
+-
+-	// FIXME: if glyph->left is negative and everything else is 0 (e.g. letter 'j' in Roboto-Regular),
+-	// the result might end up being before the buffer - I'm not sure how to properly handle this.
+-	if(dest_itr < dest->data)
+-		dest_itr = dest->data;
+-
+-	for(y = 0; y < glyph->bitmap.rows; ++y)
+-	{
+-		memcpy(dest_itr, src_itr, glyph->bitmap.width);
+-		src_itr += glyph->bitmap.pitch;
+-		dest_itr += dest->stride;
+-	}
+-	return 0;
+ }
+ 
+ void twrpTruetype::gr_ttf_calcMaxFontHeight(TrueTypeFont *f) {
+@@ -387,8 +379,10 @@ int twrpTruetype::gr_ttf_render_text(TrueTypeFont *font, GGLSurface *surface, co
+ 
+ 	height = font->max_height;
+ 
+-	data = (uint8_t *)malloc(total_w*height);
+-    memset(data, 0, total_w*height);	x = 0;
++	if (total_w<0 || total_w>16384 || height<1 || height>4096) { delete [] char_idxs; return -1; }
++    data = (uint8_t *)calloc(total_w ? size_t(total_w) : 1u, size_t(height));
++    if (!data) { delete [] char_idxs; return -1; }
++    x = 0;
+ 	prev_idx = 0;
+ 
+ 	surface->version = sizeof(*surface);
+@@ -550,7 +544,7 @@ int twrpTruetype::gr_ttf_textExWH(void *context, int x, int y,
+ 					const char *s, void *pFont,
+ 					int max_width, int max_height,
+ 					const gr_surface gr_draw_surface) {
+-	GGLContext *gl = (GGLContext *)context;
++	(void)context; // PDX256 R5.28, 2026-12-20. Alpha masks use gr_blit.
+ 	TrueTypeFont *font = (TrueTypeFont *)pFont;
+ 	const GRSurface *gr_draw = (const GRSurface*) gr_draw_surface;
+ 
+@@ -613,20 +607,7 @@ int twrpTruetype::gr_ttf_textExWH(void *context, int x, int y,
+ 	t_disp = std::min(y0_disp, y1_disp);
+ 	b_disp = std::max(y0_disp, y1_disp);
+ 
+-	if (gr_rotation != 0) {
+-		gl->bindTexture(gl, &string_surface_rotated);
+-	} else {
+-		gl->bindTexture(gl, &e->surface);
+-	}
+-	gl->texEnvi(gl, GGL_TEXTURE_ENV, GGL_TEXTURE_ENV_MODE, GGL_REPLACE);
+-	gl->texGeni(gl, GGL_S, GGL_TEXTURE_GEN_MODE, GGL_ONE_TO_ONE);
+-	gl->texGeni(gl, GGL_T, GGL_TEXTURE_GEN_MODE, GGL_ONE_TO_ONE);
+-
+-	gl->enable(gl, GGL_TEXTURE_2D);
+-	gl->texCoord2i(gl, -l_disp, -t_disp);
+-	gl->recti(gl, l_disp, t_disp, r_disp, b_disp);
+-	gl->disable(gl, GGL_TEXTURE_2D);
+-
++	gr_blit(gr_rotation ? &string_surface_rotated : &e->surface, 0, 0, r_disp-l_disp, b_disp-t_disp, l_disp, t_disp);
+ 	if (gr_rotation != 0)
+ 		free(string_surface_rotated.data);
+ 
+diff --git a/bootable/recovery/openaes/src/isaac/rand.c b/bootable/recovery/openaes/src/isaac/rand.c
+index 63babc721..1fd7fafdd 100644
+--- a/bootable/recovery/openaes/src/isaac/rand.c
++++ b/bootable/recovery/openaes/src/isaac/rand.c
+@@ -25,8 +25,7 @@ MODIFIED:
+   *(r++) = b = ind(mm,y>>RANDSIZL) + x; \
+ }
+ 
+-void     isaac(ctx)
+-randctx *ctx;
++void     isaac(randctx *ctx)  /* pdx256: with a prototype */
+ {
+    register ub4 a,b,x,y,*m,*mm,*m2,*r,*mend;
+    mm=ctx->randmem; r=ctx->randrsl;
+@@ -62,9 +61,7 @@ randctx *ctx;
+ }
+ 
+ /* if (flag==TRUE), then use the contents of randrsl[] to initialize mm[]. */
+-void randinit(ctx, flag)
+-randctx *ctx;
+-word     flag;
++void randinit(randctx *ctx, word flag)  /* pdx256: with a prototype */
+ {
+    word i;
+    ub4 a,b,c,d,e,f,g,h;
+diff --git a/bootable/recovery/openaes/src/isaac/rand.h b/bootable/recovery/openaes/src/isaac/rand.h
+index 73f6e3e44..bf775e6cc 100644
+--- a/bootable/recovery/openaes/src/isaac/rand.h
++++ b/bootable/recovery/openaes/src/isaac/rand.h
+@@ -36,9 +36,9 @@ typedef  struct randctx  randctx;
+  If (flag==TRUE), then use the contents of randrsl[0..RANDSIZ-1] as the seed.
+ ------------------------------------------------------------------------------
+ */
+-void randinit(/*_ randctx *r, word flag _*/);
++void randinit(randctx *r, word flag);  /* pdx256: with a prototype */
+ 
+-void isaac(/*_ randctx *r _*/);
++void isaac(randctx *r);  /* pdx256: with a prototype */
+ 
+ 
+ /*
+diff --git a/bootable/recovery/twrp.cpp b/bootable/recovery/twrp.cpp
+index c9fdc5728..6f0c839a8 100644
+--- a/bootable/recovery/twrp.cpp
++++ b/bootable/recovery/twrp.cpp
+@@ -51,6 +51,9 @@ extern "C" {
+ #include "data.hpp"
+ 
+ #include "partitions.hpp"
++#include <dirent.h>            // pdx256
++#include <vector>              // pdx256
++#include <fs_mgr_dm_linear.h>  // pdx256
+ #ifdef __ANDROID_API_N__
+ #include <android-base/strings.h>
+ #else
+@@ -115,9 +118,30 @@ static void Decrypt_Page(bool SkipDecryption, bool datamedia) {
+ static void process_fastbootd_mode() {
+ 		LOGINFO("starting fastboot\n");
+ 
+-		if (android::base::GetBoolProperty("ro.boot.dynamic_partitions", false)) {
++		// pdx256: OrangeFox releases the running slot's logical partitions
++		// here. Both signs of dynamic partitions count on this phone.
++		if (android::base::GetBoolProperty("ro.boot.dynamic_partitions", false)
++				|| android::base::GetBoolProperty("ro.virtual_ab.enabled", false)) {
++			LOGINFO("pdx256: logical partitions released for the fastboot mode\n");
+ 			PartitionManager.Unmap_Super_Devices();
+ 		}
++		// pdx256: the other slot's were mapped at start as well, and those
++		// keep super itself taken. Release whatever carries a slot suffix.
++		{
++			std::vector<std::string> mapped;
++			if (DIR* folder = opendir("/dev/block/mapper")) {
++				while (struct dirent* entry = readdir(folder)) {
++					std::string name = entry->d_name;
++					if (android::base::EndsWith(name, "_a") || android::base::EndsWith(name, "_b"))
++						mapped.push_back(name);
++				}
++				closedir(folder);
++			}
++			for (const auto& name : mapped) {
++				bool gone = android::fs_mgr::DestroyLogicalPartition(name);
++				LOGINFO("pdx256: released %s: %s\n", name.c_str(), gone ? "yes" : "no");
++			}
++		}
+ 
+ #ifdef AB_OTA_UPDATER
+ 		DataManager::SetValue("tw_active_slot", PartitionManager.Get_Active_Slot_Display());
+diff --git a/build/make/core/Makefile b/build/make/core/Makefile
+index 832a155..bf46399 100644
+--- a/build/make/core/Makefile
++++ b/build/make/core/Makefile
+@@ -1705,6 +1705,40 @@ $(INSTALLED_VENDOR_BOOTIMAGE_TARGET): $(AVBTOOL) $(BOARD_AVB_VENDOR_BOOTIMAGE_KE
+ 	   $(call get-partition-size-argument,$(BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE)) \
+ 	   --partition_name vendor_boot $(INTERNAL_AVB_VENDOR_BOOT_SIGNING_ARGS) \
+ 	   $(BOARD_AVB_VENDOR_BOOT_ADD_HASH_FOOTER_ARGS)
++
++
++# Darth9 - vendor_boot
++ifneq ($(NOT_ORANGEFOX),1)
++	$(BASH) $(FOX_VENDOR) FOX_VENDOR_CMD="Fox_After_Recovery_Image" \
++  	FOX_MANIFEST_VER="14.1" \
++  	BOARD_BOOT_HEADER_VERSION="$(BOARD_BOOT_HEADER_VERSION)" \
++  	TARGET_ARCH="$(TARGET_ARCH)" \
++	TARGET_RECOVERY_ROOT_OUT="$(TARGET_RECOVERY_ROOT_OUT)" \
++	TARGET_VENDOR_RAMDISK_OUT="$(TARGET_VENDOR_RAMDISK_OUT)" \
++	MKBOOTIMG="$(MKBOOTIMG)" \
++	MKBOOTFS="$(MKBOOTFS)" \
++	INTERNAL_RECOVERYIMAGE_ARGS='"$(INTERNAL_RECOVERYIMAGE_ARGS)"' \
++	INTERNAL_MKBOOTIMG_VERSION_ARGS="$(INTERNAL_MKBOOTIMG_VERSION_ARGS)" \
++	BOARD_MKBOOTIMG_ARGS='"$(BOARD_MKBOOTIMG_ARGS)"' \
++	TARGET_OUT="$(TARGET_OUT)" \
++  	COMPRESSION_COMMAND="$(COMPRESSION_COMMAND)" \
++  	INSTALLED_RECOVERYIMAGE_TARGET="$(INSTALLED_RECOVERYIMAGE_TARGET)" \
++  	INSTALLED_BOOTIMAGE_TARGET="$(INSTALLED_BOOTIMAGE_TARGET)" \
++  	BOARD_BOOTIMAGE_PARTITION_SIZE=$(BOARD_BOOTIMAGE_PARTITION_SIZE) \
++  	BOARD_RECOVERYIMAGE_PARTITION_SIZE=$(BOARD_RECOVERYIMAGE_PARTITION_SIZE) \
++  	BOARD_USES_RECOVERY_AS_BOOT=$(BOARD_USES_RECOVERY_AS_BOOT) \
++  	INTERNAL_KERNEL_CMDLINE="$(INTERNAL_KERNEL_CMDLINE)" \
++  	vendor_ramdisk="$(INTERNAL_VENDOR_RAMDISK_TARGET)" \
++  	INSTALLED_VENDOR_BOOTIMAGE_TARGET="$(INSTALLED_VENDOR_BOOTIMAGE_TARGET)" \
++  	BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE=$(BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE) \
++	INTERNAL_VENDOR_BOOTIMAGE_ARGS='"$(INTERNAL_VENDOR_BOOTIMAGE_ARGS)"' \
++  	BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT=$(BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT) \
++  	BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT=$(BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT) \
++  	ORANGEFOX_CALLING_CARD="1.0" \
++  	recovery_ramdisk="$(recovery_ramdisk)"
++endif
++# Darth9 - vendor_boot
++
+ else
+ $(INSTALLED_VENDOR_BOOTIMAGE_TARGET):
+ 	$(call pretty,"Target vendor_boot image: $@")
+@@ -2739,6 +2773,35 @@ $(INTERNAL_RECOVERY_RAMDISK_FILES_TIMESTAMP): $(MKBOOTFS) \
+ 	# Use rsync because "cp -Rf" fails to overwrite broken symlinks on Mac.
+ 	rsync -a --exclude=sdcard $(IGNORE_RECOVERY_SEPOLICY) $(IGNORE_CACHE_LINK) $(TARGET_ROOT_OUT) $(TARGET_RECOVERY_OUT)
+ 	# Modifying ramdisk contents...
++
++
++# Darth9
++ifneq ($(NOT_ORANGEFOX),1)
++	$(BASH) $(FOX_VENDOR) FOX_VENDOR_CMD="Fox_Before_Recovery_Image" \
++  	FOX_MANIFEST_VER="14.1" \
++  	BOARD_BOOT_HEADER_VERSION="$(BOARD_BOOT_HEADER_VERSION)" \
++  	TARGET_ARCH="$(TARGET_ARCH)" \
++	TARGET_RECOVERY_ROOT_OUT="$(TARGET_RECOVERY_ROOT_OUT)" \
++	TARGET_VENDOR_RAMDISK_OUT="$(TARGET_VENDOR_RAMDISK_OUT)" \
++	MKBOOTIMG="$(MKBOOTIMG)" \
++	MKBOOTFS="$(MKBOOTFS)" \
++	INTERNAL_RECOVERYIMAGE_ARGS='"$(INTERNAL_RECOVERYIMAGE_ARGS)"' \
++	INTERNAL_MKBOOTIMG_VERSION_ARGS="$(INTERNAL_MKBOOTIMG_VERSION_ARGS)" \
++	BOARD_MKBOOTIMG_ARGS='"$(BOARD_MKBOOTIMG_ARGS)"' \
++	TARGET_OUT="$(TARGET_OUT)" \
++  	COMPRESSION_COMMAND="$(COMPRESSION_COMMAND)" \
++  	INSTALLED_RECOVERYIMAGE_TARGET="$(INSTALLED_RECOVERYIMAGE_TARGET)" \
++  	BOARD_BOOTIMAGE_PARTITION_SIZE=$(BOARD_BOOTIMAGE_PARTITION_SIZE) \
++  	BOARD_RECOVERYIMAGE_PARTITION_SIZE=$(BOARD_RECOVERYIMAGE_PARTITION_SIZE) \
++  	BOARD_USES_RECOVERY_AS_BOOT=$(BOARD_USES_RECOVERY_AS_BOOT) \
++  	INTERNAL_KERNEL_CMDLINE="$(INTERNAL_KERNEL_CMDLINE)" \
++  	BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT=$(BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT) \
++  	BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT=$(BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT) \
++  	ORANGEFOX_CALLING_CARD="2.0" \
++  	recovery_ramdisk="$(recovery_ramdisk)"
++endif
++# Darth9
++
+ 	ln -sf /system/bin/init $(TARGET_RECOVERY_ROOT_OUT)/init
+ 	# Removes $(TARGET_RECOVERY_ROOT_OUT)/init*.rc EXCEPT init.recovery*.rc.
+ 	find $(TARGET_RECOVERY_ROOT_OUT) -maxdepth 1 -name 'init*.rc' -type f -not -name "init.recovery.*.rc" | xargs rm -f
+@@ -2758,11 +2821,12 @@ $(INTERNAL_RECOVERY_RAMDISK_FILES_TIMESTAMP): $(MKBOOTFS) \
+ 	$(if $(strip $(recovery_wipe)), \
+ 	  cp -f $(recovery_wipe) $(TARGET_RECOVERY_ROOT_OUT)/system/etc/recovery.wipe)
+ 	ln -sf prop.default $(TARGET_RECOVERY_ROOT_OUT)/default.prop
++
+ 	# Silence warnings in first_stage_console.
+ 	touch $(TARGET_RECOVERY_ROOT_OUT)/linkerconfig/ld.config.txt
+-	cd $(TARGET_RECOVERY_ROOT_OUT) && touch ramdisk-files.txt && touch ramdisk-files.sha256sum && find . | sed "s/.\///" | sed "/lib\/modules\//d" > ramdisk-files.txt
+-	cd $(TARGET_RECOVERY_ROOT_OUT) && find -type f | sed "s/.\/ramdisk-files.sha256sum//" | sed "/lib\/modules/d" | sed "/prop.default/d" | xargs sha256sum > ramdisk-files.sha256sum
+ 	$(BOARD_RECOVERY_IMAGE_PREPARE)
++	cd $(TARGET_RECOVERY_ROOT_OUT) && touch ramdisk-files.txt && touch ramdisk-files.sha256sum && find . | sed "s/.\///" > ramdisk-files.txt
++	cd $(TARGET_RECOVERY_ROOT_OUT) && find -type f | sed "s/.\/ramdisk-files.sha256sum//" | sed "/prop.default/d" | xargs sha256sum > ramdisk-files.sha256sum
+ 	$(hide) touch $@
+ 
+ $(recovery_uncompressed_ramdisk): $(INTERNAL_RECOVERY_RAMDISK_FILES_TIMESTAMP)
+@@ -2823,6 +2887,32 @@ $(INSTALLED_BOOTIMAGE_TARGET): $(recoveryimage-deps)
+ 	$(call pretty,"Target boot image from recovery: $@")
+ 	$(call build-recoveryimage-target, $@, $(PRODUCT_OUT)/$(subst .img,,$(subst boot,kernel,$(notdir $@))))
+ 
++# Darth9 (recovery-as-boot)
++ifneq ($(NOT_ORANGEFOX),1)
++	$(BASH) $(FOX_VENDOR) FOX_VENDOR_CMD="Fox_After_Recovery_Image" \
++  	FOX_MANIFEST_VER="14.1" \
++  	BOARD_BOOT_HEADER_VERSION="$(BOARD_BOOT_HEADER_VERSION)" \
++  	TARGET_ARCH="$(TARGET_ARCH)" \
++	TARGET_RECOVERY_ROOT_OUT="$(TARGET_RECOVERY_ROOT_OUT)" \
++	TARGET_VENDOR_RAMDISK_OUT="$(TARGET_VENDOR_RAMDISK_OUT)" \
++	MKBOOTIMG="$(MKBOOTIMG)" \
++	MKBOOTFS="$(MKBOOTFS)" \
++	INTERNAL_RECOVERYIMAGE_ARGS='"$(INTERNAL_RECOVERYIMAGE_ARGS)"' \
++	INTERNAL_MKBOOTIMG_VERSION_ARGS="$(INTERNAL_MKBOOTIMG_VERSION_ARGS)" \
++	BOARD_MKBOOTIMG_ARGS='"$(BOARD_MKBOOTIMG_ARGS)"' \
++	TARGET_OUT="$(TARGET_OUT)" \
++  	COMPRESSION_COMMAND="$(COMPRESSION_COMMAND)" \
++  	INSTALLED_RECOVERYIMAGE_TARGET="$(INSTALLED_RECOVERYIMAGE_TARGET)" \
++  	INSTALLED_BOOTIMAGE_TARGET="$(INSTALLED_BOOTIMAGE_TARGET)" \
++  	BOARD_BOOTIMAGE_PARTITION_SIZE=$(BOARD_BOOTIMAGE_PARTITION_SIZE) \
++  	BOARD_RECOVERYIMAGE_PARTITION_SIZE=$(BOARD_RECOVERYIMAGE_PARTITION_SIZE) \
++  	BOARD_USES_RECOVERY_AS_BOOT=$(BOARD_USES_RECOVERY_AS_BOOT) \
++  	INTERNAL_KERNEL_CMDLINE="$(INTERNAL_KERNEL_CMDLINE)" \
++  	ORANGEFOX_CALLING_CARD="3.0" \
++  	recovery_ramdisk="$(recovery_ramdisk)"
++endif
++# Darth9
++
+ $(call declare-container-license-metadata,$(INSTALLED_BOOTIMAGE_TARGET),SPDX-license-identifier-GPL-2.0-only SPDX-license-identifier-Apache-2.0,restricted notice,$(BUILD_SYSTEM)/LINUX_KERNEL_COPYING build/soong/licenses/LICENSE,"Boot Image",bool)
+ $(call declare-container-license-deps,$(INSTALLED_BOOTIMAGE_TARGET),$(recoveryimage-deps),$(PRODUCT_OUT)/:/)
+ 
+@@ -2863,6 +2953,34 @@ endif # BUILDING_RECOVERY_IMAGE
+ .PHONY: recoveryimage
+ recoveryimage: $(INSTALLED_RECOVERYIMAGE_TARGET) $(RECOVERY_RESOURCE_ZIP)
+ 
++# Darth9 (recovery as recovery)
++ifneq ($(NOT_ORANGEFOX),1)
++ifneq ($(BOARD_USES_RECOVERY_AS_BOOT),true)
++	$(BASH) $(FOX_VENDOR) FOX_VENDOR_CMD="Fox_After_Recovery_Image" \
++  	FOX_MANIFEST_VER="14.1" \
++  	BOARD_BOOT_HEADER_VERSION="$(BOARD_BOOT_HEADER_VERSION)" \
++  	TARGET_ARCH="$(TARGET_ARCH)" \
++	TARGET_RECOVERY_ROOT_OUT="$(TARGET_RECOVERY_ROOT_OUT)" \
++	TARGET_VENDOR_RAMDISK_OUT="$(TARGET_VENDOR_RAMDISK_OUT)" \
++	MKBOOTIMG="$(MKBOOTIMG)" \
++	MKBOOTFS="$(MKBOOTFS)" \
++	INTERNAL_RECOVERYIMAGE_ARGS='"$(INTERNAL_RECOVERYIMAGE_ARGS)"' \
++	INTERNAL_MKBOOTIMG_VERSION_ARGS="$(INTERNAL_MKBOOTIMG_VERSION_ARGS)" \
++	BOARD_MKBOOTIMG_ARGS='"$(BOARD_MKBOOTIMG_ARGS)"' \
++	TARGET_OUT="$(TARGET_OUT)" \
++  	COMPRESSION_COMMAND="$(COMPRESSION_COMMAND)" \
++  	INSTALLED_RECOVERYIMAGE_TARGET="$(INSTALLED_RECOVERYIMAGE_TARGET)" \
++  	INSTALLED_BOOTIMAGE_TARGET="$(INSTALLED_BOOTIMAGE_TARGET)" \
++  	BOARD_BOOTIMAGE_PARTITION_SIZE=$(BOARD_BOOTIMAGE_PARTITION_SIZE) \
++  	BOARD_RECOVERYIMAGE_PARTITION_SIZE=$(BOARD_RECOVERYIMAGE_PARTITION_SIZE) \
++  	BOARD_USES_RECOVERY_AS_BOOT=$(BOARD_USES_RECOVERY_AS_BOOT) \
++  	INTERNAL_KERNEL_CMDLINE="$(INTERNAL_KERNEL_CMDLINE)" \
++  	ORANGEFOX_CALLING_CARD="4.0" \
++  	recovery_ramdisk="$(recovery_ramdisk)"
++endif
++endif
++# Darth9
++
+ ifneq ($(BOARD_NAND_PAGE_SIZE),)
+ $(error MTD device is no longer supported and thus BOARD_NAND_PAGE_SIZE is deprecated.)
+ endif
+diff --git a/build/make/core/config.mk b/build/make/core/config.mk
+index 6ed09dd..0be00e9 100644
+--- a/build/make/core/config.mk
++++ b/build/make/core/config.mk
+@@ -384,7 +384,9 @@ $(foreach var,$(_build_broken_bool_vars), \
+   $(if $(filter-out true false,$($(var))), \
+     $(error Valid values of $(var) are "true", "false", and "". Not "$($(var))")))
+ 
+-.KATI_READONLY := $(_build_broken_var_names)
++# Darth9: comment this out (for broken plugins global support)
++#.KATI_READONLY := $(_build_broken_var_names)
++# Darth9
+ 
+ # Returns true if it is a low memory device, otherwise it returns false.
+ define is-low-mem-device
+@@ -753,6 +755,20 @@ EXTRACT_KERNEL := build/make/tools/extract_kernel.py
+ # Path to tools.jar
+ HOST_JDK_TOOLS_JAR := $(ANDROID_JAVA8_HOME)/lib/tools.jar
+ 
++# Darth9
++# OrangeFox post script
++FOX_CURRENT_DEV_STR := $(shell git -C bootable/recovery log -1 --format='%ad (%h)' --date=short)
++ifdef NOT_ORANGEFOX
++  FOX_VENDOR :=
++  BASH :=
++else
++  FOX_VENDOR := vendor/recovery/OrangeFox_A14.sh
++  BASH := bash
++  # broken plugins global support
++  BUILD_BROKEN_PLUGIN_VALIDATION := soong-libaosprecovery_defaults soong-libguitwrp_defaults soong-libminuitwrp_defaults soong-vold_defaults
++endif
++# Darth9
++
+ APICHECK_COMMAND := $(JAVA) -Xmx4g -jar $(APICHECK)
+ 
+ # Boolean variable determining if the allow list for compatible properties is enabled
+diff --git a/build/make/envsetup.sh b/build/make/envsetup.sh
+index ad929e3..4b7f9ec 100644
+--- a/build/make/envsetup.sh
++++ b/build/make/envsetup.sh
+@@ -407,6 +407,14 @@ function printconfig()
+         return
+     fi
+     get_build_var report_config
++
++    # Darth9
++    if [ "$NOT_ORANGEFOX" != "1" ]; then
++    	local DEVICE=$(cut -d'_' -f2 <<<$TARGET_PRODUCT)
++    	mkdir -p /tmp/$DEVICE
++    	export > /tmp/$DEVICE/fox_env.sh
++    fi
++    # Darth9
+ }
+ 
+ function set_stuff_for_environment()
+@@ -448,7 +456,6 @@ function addcompletions()
+     local completion_files=(
+       packages/modules/adb/adb.bash
+       system/core/fastboot/fastboot.bash
+-      tools/asuite/asuite.sh
+       prebuilts/bazel/common/bazel-complete.bash
+     )
+     # Completion can be disabled selectively to allow users to use non-standard completion.
+@@ -2115,3 +2122,45 @@ addcompletions
+ export ANDROID_BUILD_TOP=$(gettop)
+ 
+ . $ANDROID_BUILD_TOP/vendor/twrp/build/envsetup.sh
++
++#
++# Darth9
++# prepare environment variables for importing to OrangeFox_A14.sh
++function orangefox_envsetup() {
++
++    export FOX_MANIFEST_ROOT=$(gettop)
++
++    if [ -z "$NOT_ORANGEFOX" ]; then
++       if [ ! -f $FOX_MANIFEST_ROOT/bootable/recovery/orangefox_defaults.go -a ! -f $FOX_MANIFEST_ROOT/bootable/recovery/orangefox.mk ]; then
++   	  export NOT_ORANGEFOX=1
++       fi
++    fi
++
++    if [ "$NOT_ORANGEFOX" = "1" ]; then
++        echo "- Not OrangeFox! ..."
++        return
++    fi
++
++    unset NOT_ORANGEFOX
++    export ALLOW_MISSING_DEPENDENCIES=true
++    
++    if [ -z "$OUT_DIR" ]; then
++       if [ -n "$OUT" ]; then
++          export OUT_DIR="$OUT"
++       else
++          export OUT_DIR="$FOX_MANIFEST_ROOT/out"
++          export OUT="$OUT_DIR"
++       fi
++    else
++    	if [ -z "$OUT" ]; then
++       	   export OUT="$OUT_DIR"
++    	fi
++    fi
++
++#   [ -s $FOX_MANIFEST_ROOT/frameworks/base/services/core/xsd/vts/Android.bp ] && echo -n "" > $FOX_MANIFEST_ROOT/frameworks/base/services/core/xsd/vts/Android.bp
++}
++
++orangefox_envsetup
++
++# Darth9
++#
+diff --git a/system/core/fastboot/device/variables.cpp b/system/core/fastboot/device/variables.cpp
+index 078bb13..e1afa5d 100644
+--- a/system/core/fastboot/device/variables.cpp
++++ b/system/core/fastboot/device/variables.cpp
+@@ -590,7 +590,7 @@ bool GetBatterySerialNumber(FastbootDevice* device, const std::vector<std::strin
+     int32_t version = 0;
+     auto res = health_hal->getInterfaceVersion(&version);
+     if (!res.isOk()) {
+-        return device->WriteFail("Unable to query battery data");
++        *message = "No battery data in this recovery"; return false;
+     }
+     if (version >= 3) {
+         using aidl::android::hardware::health::BatteryHealthData;
+@@ -598,7 +598,7 @@ bool GetBatterySerialNumber(FastbootDevice* device, const std::vector<std::strin
+         BatteryHealthData data;
+         auto res = health_hal->getBatteryHealthData(&data);
+         if (!res.isOk()) {
+-            return device->WriteFail("Unable to query battery data");
++            *message = "No battery data in this recovery"; return false;
+         }
+         if (data.batterySerialNumber) {
+             *message = *data.batterySerialNumber;
+@@ -621,7 +621,7 @@ bool GetBatteryPartStatus(FastbootDevice* device, const std::vector<std::string>
+     int32_t version = 0;
+     auto res = health_hal->getInterfaceVersion(&version);
+     if (!res.isOk()) {
+-        return device->WriteFail("Unable to query battery data");
++        *message = "No battery data in this recovery"; return false;
+     }
+     if (version >= 3) {
+         using aidl::android::hardware::health::BatteryHealthData;
+@@ -629,7 +629,7 @@ bool GetBatteryPartStatus(FastbootDevice* device, const std::vector<std::string>
+         BatteryHealthData data;
+         auto res = health_hal->getBatteryHealthData(&data);
+         if (!res.isOk()) {
+-            return device->WriteFail("Unable to query battery data");
++            *message = "No battery data in this recovery"; return false;
+         }
+         status = data.batteryPartStatus;
+     }
+diff --git a/system/core/fs_mgr/liblp/builder.cpp b/system/core/fs_mgr/liblp/builder.cpp
+index 6053e97..b75f439 100644
+--- a/system/core/fs_mgr/liblp/builder.cpp
++++ b/system/core/fs_mgr/liblp/builder.cpp
+@@ -1066,6 +1066,25 @@ bool MetadataBuilder::UpdateBlockDeviceInfo(size_t index, const BlockDeviceInfo&
+     return true;
+ }
+ 
++bool MetadataBuilder::GrowBlockDevicesToLiveSize(const IPartitionOpener& opener) {
++    bool grown = false;
++    for (size_t i = 0; i < block_devices_.size(); i++) {
++        BlockDeviceInfo device_info;
++        if (!opener.GetInfo(GetBlockDevicePartitionName(i), &device_info)) {
++            continue;
++        }
++        LpMetadataBlockDevice& block_device = block_devices_[i];
++        if (device_info.size <= block_device.size) {
++            continue;
++        }
++        LINFO << "Growing block device " << i << " from " << block_device.size << " to "
++              << device_info.size;
++        block_device.size = device_info.size;
++        grown = true;
++    }
++    return grown;
++}
++
+ bool MetadataBuilder::ResizePartition(Partition* partition, uint64_t requested_size,
+                                       const std::vector<Interval>& free_region_hint) {
+     // Align the space needed up to the nearest sector.
+diff --git a/system/core/fs_mgr/liblp/builder_test.cpp b/system/core/fs_mgr/liblp/builder_test.cpp
+index 1759cf9..4afd194 100644
+--- a/system/core/fs_mgr/liblp/builder_test.cpp
++++ b/system/core/fs_mgr/liblp/builder_test.cpp
+@@ -491,6 +491,43 @@ TEST_F(BuilderTest, UpdateBlockDeviceInfo) {
+     EXPECT_EQ(new_info.logical_block_size, 4096);
+ }
+ 
++namespace {
++class FixedSizeOpener : public IPartitionOpener {
++  public:
++    explicit FixedSizeOpener(uint64_t size) : size_(size) {}
++    android::base::unique_fd Open(const std::string&, int) const override { return {}; }
++    bool GetInfo(const std::string& name, BlockDeviceInfo* info) const override {
++        *info = BlockDeviceInfo(name, size_, 0, 0, 4096);
++        return true;
++    }
++    std::string GetDeviceString(const std::string& name) const override { return name; }
++
++  private:
++    uint64_t size_;
++};
++}  // namespace
++
++TEST_F(BuilderTest, GrowBlockDevicesToLiveSize) {
++    BlockDeviceInfo device_info("super", 1024 * 1024, 4096, 1024, 4096);
++    unique_ptr<MetadataBuilder> builder = MetadataBuilder::New(device_info, 1024, 1);
++    ASSERT_NE(builder, nullptr);
++
++    // Same size, nothing changes.
++    EXPECT_FALSE(builder->GrowBlockDevicesToLiveSize(FixedSizeOpener(1024 * 1024)));
++    // Smaller device, it never shrinks.
++    EXPECT_FALSE(builder->GrowBlockDevicesToLiveSize(FixedSizeOpener(512 * 1024)));
++    BlockDeviceInfo info;
++    ASSERT_TRUE(builder->GetBlockDeviceInfo("super", &info));
++    EXPECT_EQ(info.size, 1024 * 1024);
++
++    // Bigger device, it grows and the free space grows with it.
++    uint64_t before = builder->AllocatableSpace();
++    EXPECT_TRUE(builder->GrowBlockDevicesToLiveSize(FixedSizeOpener(2 * 1024 * 1024)));
++    ASSERT_TRUE(builder->GetBlockDeviceInfo("super", &info));
++    EXPECT_EQ(info.size, 2 * 1024 * 1024);
++    EXPECT_EQ(builder->AllocatableSpace(), before + 1024 * 1024);
++}
++
+ TEST_F(BuilderTest, InvalidBlockSize) {
+     BlockDeviceInfo device_info("super", 1024 * 1024, 0, 0, 513);
+     unique_ptr<MetadataBuilder> builder = MetadataBuilder::New(device_info, 1024, 1);
+diff --git a/system/core/fs_mgr/liblp/include/liblp/builder.h b/system/core/fs_mgr/liblp/include/liblp/builder.h
+index 957b96b..961589e 100644
+--- a/system/core/fs_mgr/liblp/include/liblp/builder.h
++++ b/system/core/fs_mgr/liblp/include/liblp/builder.h
+@@ -352,6 +352,16 @@ class MetadataBuilder {
+     bool GetBlockDeviceInfo(const std::string& partition_name, BlockDeviceInfo* info) const;
+     bool UpdateBlockDeviceInfo(const std::string& partition_name, const BlockDeviceInfo& info);
+ 
++    // Raise the recorded size of each block device to its real size.
++    // It only grows the size and never shrinks it, so old partitions stay valid.
++    // Returns true if at least one device was grown.
++    //
++    // This is kept separate from UpdateBlockDeviceInfo on purpose, because that
++    // one keeps the recorded size as it is. Use this only when you know the
++    // super partition is bigger than what the current table was made for, for
++    // example when the table on the device was written for a smaller super.
++    bool GrowBlockDevicesToLiveSize(const IPartitionOpener& opener);
++
+     // Require the expanded metadata header. This is exposed for testing, and
+     // is normally only called as needed by other methods.
+     void RequireExpandedMetadataHeader();
+diff --git a/vendor/twrp/build/soong/Android.bp b/vendor/twrp/build/soong/Android.bp
+index 6021975..932ed54 100644
+--- a/vendor/twrp/build/soong/Android.bp
++++ b/vendor/twrp/build/soong/Android.bp
+@@ -196,6 +196,7 @@ soong_config_module_type {
+         "tw_support_input_aidl_haptics",
+         "tw_support_input_aidl_haptics_fix_off",
+         "tw_use_samsung_haptics",
++        "tw_no_haptics",
+ ],
+     properties: ["cflags"],
+ }
+@@ -308,6 +309,9 @@ twrp {
+         tw_use_samsung_haptics: {
+              cflags: ["-DUSE_SAMSUNG_HAPTICS"]
+         },
++        tw_no_haptics: {
++             cflags: ["-DTW_NO_HAPTICS"]
++        },
+         tw_brightness_path: {
+              cflags: ["-DTW_BRIGHTNESS_PATH=\"%s\""]
+         },
+diff --git a/vendor/twrp/config/BoardConfigSoong.mk b/vendor/twrp/config/BoardConfigSoong.mk
+index dbaa987..b2dfd70 100644
+--- a/vendor/twrp/config/BoardConfigSoong.mk
++++ b/vendor/twrp/config/BoardConfigSoong.mk
+@@ -38,6 +38,7 @@ EXPORT_TO_SOONG := \
+ # Documentation here:
+ # https://github.com/LineageOS/android_build_soong/commit/8328367c44085b948c003116c0ed74a047237a69
+ 
++include bootable/recovery/orangefox_soong.mk
+ SOONG_CONFIG_NAMESPACES += twrpVarsPlugin
+ 
+ SOONG_CONFIG_twrpVarsPlugin :=
+@@ -92,6 +93,7 @@ SOONG_CONFIG_twrpGlobalVars += \
+     tw_support_input_aidl_haptics_fqname \
+     tw_support_input_aidl_haptics_fix_off \
+     tw_use_samsung_haptics \
++    tw_no_haptics \
+     tw_brightness_path \
+     tw_max_brightness
+ 
+@@ -154,6 +156,7 @@ SOONG_CONFIG_twrpGlobalVars_tw_support_input_aidl_haptics := $(TW_SUPPORT_INPUT_
+ SOONG_CONFIG_twrpGlobalVars_tw_support_input_aidl_haptics_fqname := $(subst ",, $(TW_SUPPORT_INPUT_AIDL_HAPTICS_FQNAME))
+ SOONG_CONFIG_twrpGlobalVars_tw_support_input_aidl_haptics_fix_off := $(TW_SUPPORT_INPUT_AIDL_HAPTICS_FIX_OFF)
+ SOONG_CONFIG_twrpGlobalVars_tw_use_samsung_haptics := $(TW_USE_SAMSUNG_HAPTICS)
++SOONG_CONFIG_twrpGlobalVars_tw_no_haptics := $(TW_NO_HAPTICS)
+ SOONG_CONFIG_twrpGlobalVars_tw_brightness_path := $(subst ",, $(TW_BRIGHTNESS_PATH))
+ SOONG_CONFIG_twrpGlobalVars_tw_max_brightness := $(TW_MAX_BRIGHTNESS)
+ 
+diff --git a/device/sony/pdx256/AndroidProducts.mk b/device/sony/pdx256/AndroidProducts.mk
+new file mode 100644
+index 0000000..0811a77
+--- /dev/null
++++ b/device/sony/pdx256/AndroidProducts.mk
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: Apache-2.0
++PRODUCT_MAKEFILES := $(LOCAL_DIR)/twrp_pdx256.mk
++COMMON_LUNCH_CHOICES := twrp_pdx256-ap2a-userdebug
+diff --git a/device/sony/pdx256/BoardConfig.mk b/device/sony/pdx256/BoardConfig.mk
+new file mode 100644
+index 0000000..a7fc866
+--- /dev/null
++++ b/device/sony/pdx256/BoardConfig.mk
+@@ -0,0 +1,105 @@
++# SPDX-License-Identifier: Apache-2.0
++# Xperia 1 VII XQ-FS72, firmware 71.1.A.2.265. Dedicated slotted recovery.
++# Stage 1: ordinary TeamWin with data format, SD card, ADB and fastbootd.
++TARGET_ARCH := arm64
++TARGET_ARCH_VARIANT := armv8-2a-dotprod
++TARGET_CPU_ABI := arm64-v8a
++TARGET_CPU_VARIANT := generic
++TARGET_BOARD_PLATFORM := sun
++TARGET_BOOTLOADER_BOARD_NAME := sun
++TARGET_SCREEN_DENSITY := 400
++TARGET_NO_BOOTLOADER := true
++
++# The kernel and device tree come from the slot's boot images.
++TARGET_NO_KERNEL := true
++TARGET_KERNEL_VERSION := 6.6
++BOARD_USES_GENERIC_KERNEL_IMAGE := true
++BOARD_EXCLUDE_KERNEL_FROM_RECOVERY_IMAGE := true
++BOARD_BOOT_HEADER_VERSION := 4
++BOARD_RECOVERY_MKBOOTIMG_ARGS := --header_version $(BOARD_BOOT_HEADER_VERSION)
++BOARD_KERNEL_PAGESIZE := 4096
++BOARD_RAMDISK_USE_LZ4 := true
++BOARD_RECOVERYIMAGE_PARTITION_SIZE := 104857600
++TARGET_RECOVERY_FSTAB := device/sony/pdx256/init/recovery.fstab
++TARGET_USERIMAGES_USE_EXT4 := true
++# Data and metadata are f2fs. This brings make_f2fs into the recovery.
++TARGET_USERIMAGES_USE_F2FS := true
++BOARD_USES_METADATA_PARTITION := true
++
++# Only recovery is built. The A/B variable is needed by TeamWin's product
++# parsing. This list cannot be used to produce a full OS or an install ZIP.
++AB_OTA_UPDATER := true
++AB_OTA_PARTITIONS := recovery
++TARGET_SKIP_OTA_PACKAGE := true
++TARGET_SKIP_OTATOOLS_PACKAGE := true
++BOARD_SUPER_PARTITION_SIZE := 19327352832
++BOARD_SUPER_PARTITION_GROUPS := somc_dynamic_partitions
++BOARD_SOMC_DYNAMIC_PARTITIONS_SIZE := 19323158528
++BOARD_SOMC_DYNAMIC_PARTITIONS_PARTITION_LIST := odm product system system_dlkm system_ext vendor vendor_dlkm
++BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_PRODUCTIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_SYSTEM_EXTIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_ODMIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_VENDOR_DLKMIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_SYSTEM_DLKMIMAGE_FILE_SYSTEM_TYPE := ext4
++TARGET_COPY_OUT_ODM := odm
++TARGET_COPY_OUT_PRODUCT := product
++TARGET_COPY_OUT_SYSTEM_EXT := system_ext
++TARGET_COPY_OUT_VENDOR := vendor
++TARGET_COPY_OUT_SYSTEM_DLKM := system_dlkm
++TARGET_COPY_OUT_VENDOR_DLKM := vendor_dlkm
++
++# Local test key only. It differs from Sony's delegated recovery key.
++BOARD_AVB_ENABLE := true
++BOARD_AVB_RECOVERY_KEY_PATH := external/avb/test/data/testkey_rsa4096.pem
++BOARD_AVB_RECOVERY_ALGORITHM := SHA256_RSA4096
++BOARD_AVB_RECOVERY_ROLLBACK_INDEX := 1788220800
++BOARD_AVB_RECOVERY_ROLLBACK_INDEX_LOCATION := 1
++BOARD_AVB_RECOVERY_ADD_HASH_FOOTER_ARGS := --hash_algorithm sha256
++
++# The display sources in bootable/recovery/minuitwrp are the KMS port.
++TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
++TW_BRIGHTNESS_PATH := /sys/class/backlight/panel0-backlight/brightness
++TW_DEFAULT_BRIGHTNESS := 200
++TW_THEME := portrait_hdpi
++TW_USE_LEGACY_BATTERY_SERVICES := true
++TW_NO_HAPTICS := true
++TW_NO_CPU_TEMP := true
++TW_NO_USB_STORAGE := true
++TW_EXCLUDE_MTP := true
++TW_EXCLUDE_APEX := true
++TW_EXCLUDE_LPTOOLS := true
++TW_EXCLUDE_DEFAULT_USB_INIT := true
++TW_EXCLUDE_ENCRYPTED_BACKUPS := false
++TW_NO_FLASH_CURRENT_TWRP := true
++# Every partition is listed in this tree. Nothing is read from the vendor's
++# own table, so the list does not change with the firmware on the phone.
++TW_SKIP_ADDITIONAL_FSTAB := true
++
++# Stage 1. The restricted mode is off. Screen off shows a black frame and
++# sets the brightness to 0. TW_NO_SCREEN_TIMEOUT must stay unset: with it the
++# power key only puts the lock page over a lit picture.
++TW_INCLUDE_FASTBOOTD := true
++TWRP_INCLUDE_LOGCAT := true
++TARGET_USES_LOGD := true
++# TeamWin takes two storage settings from the vendor's property files and
++# sets them in the recovery with this library (external/magisk-prebuilt).
++# Its format of data asks one of them whether to make the file system with
++# case folding; without the library that setting is never there.
++TW_INCLUDE_LIBRESETPROP := true
++# The library reaches the image as a dependency of the resetprop program,
++# which is built for the recovery. On its own it is built for the system
++# only and the recovery program would name a library the image lacks.
++TW_INCLUDE_RESETPROP := true
++
++# OrangeFox. The same nine settings as in vendorsetup.sh of this folder.
++FOX_DISABLE_UPDATEZIP := 1
++FOX_DELETE_INITD_ADDON := 1
++FOX_BUILD_DEVICE := pdx256
++FOX_BUILD_TYPE := Unofficial
++FOX_VIRTUAL_AB_DEVICE := 1
++FOX_AB_DEVICE := 1
++OF_AB_DEVICE_WITH_RECOVERY_PARTITION := 1
++OF_DISABLE_MIUI_SPECIFIC_FEATURES := 1
++OF_DONT_PATCH_ON_FRESH_INSTALLATION := 1
+diff --git a/device/sony/pdx256/device.mk b/device/sony/pdx256/device.mk
+new file mode 100644
+index 0000000..4f0e0ab
+--- /dev/null
++++ b/device/sony/pdx256/device.mk
+@@ -0,0 +1,24 @@
++# SPDX-License-Identifier: Apache-2.0
++PRODUCT_USE_DYNAMIC_PARTITIONS := true
++PRODUCT_AAPT_CONFIG := normal
++PRODUCT_AAPT_PREF_CONFIG := xxhdpi
++
++# init.rc imports init.recovery.qcom.rc via ro.hardware. The configfs gadget
++# actions are already in TeamWin's init.rc. Do not add a second USB stack.
++PRODUCT_COPY_FILES += \
++    device/sony/pdx256/init/init.recovery.qcom.rc:$(TARGET_COPY_OUT_RECOVERY)/root/init.recovery.qcom.rc \
++    device/sony/pdx256/init/pdx256-start.rc:$(TARGET_COPY_OUT_RECOVERY)/root/init.recovery.usb.rc \
++    device/sony/pdx256/init/twrp.flags:$(TARGET_COPY_OUT_RECOVERY)/root/system/etc/twrp.flags \
++    device/sony/pdx256/init/pdx256-cpu.sh:$(TARGET_COPY_OUT_RECOVERY)/root/system/bin/pdx256-cpu.sh \
++    system/core/libprocessgroup/profiles/task_profiles.json:$(TARGET_COPY_OUT_RECOVERY)/root/system/etc/task_profiles.json
++
++PRODUCT_VENDOR_PROPERTIES += \
++    ro.recovery.usb.vid=18D1 \
++    ro.recovery.usb.adb.pid=D001 \
++    ro.recovery.usb.fastboot.pid=4EE0
++
++# The recovery's fastboot mode and TeamWin ask a slot service which slot is
++# running. This one answers from the bootloader's statement and refuses every
++# change. Source: device/sony/pdx256/slots.
++PRODUCT_PACKAGES += \
++    android.hardware.boot@1.0-impl-pdx256
+diff --git a/device/sony/pdx256/init/init.recovery.qcom.rc b/device/sony/pdx256/init/init.recovery.qcom.rc
+new file mode 100644
+index 0000000..e8cf402
+--- /dev/null
++++ b/device/sony/pdx256/init/init.recovery.qcom.rc
+@@ -0,0 +1,21 @@
++# SPDX-License-Identifier: Apache-2.0
++# XQ-FS72 .265, imported by the TeamWin init via ro.hardware=qcom.
++# Select configfs after the generic early-init default. The panel value
++# matches the factory recovery startup value, before normal UI scaling.
++on init
++    write /sys/class/backlight/panel0-backlight/brightness 200
++    setprop sys.usb.configfs 1
++
++# The wrapper chooses the USB role. The child controller binds the gadget.
++# Leave gadget composition and enabling ADB to the standard recovery RC.
++on property:ro.boot.usbcontroller=*
++    setprop sys.usb.controller ${ro.boot.usbcontroller}
++    wait /sys/bus/platform/devices/${ro.boot.usb.dwc3_msm:-a600000.ssusb}/mode 5
++    write /sys/bus/platform/devices/${ro.boot.usb.dwc3_msm:-a600000.ssusb}/mode peripheral
++    wait /sys/class/udc/${ro.boot.usbcontroller} 1
++
++# Stock uses the singular bootdevice. The live plural boot_devices value
++# independently confirms the fallback controller under /platform/soc.
++on fs
++    wait /dev/block/platform/soc/${ro.boot.bootdevice:-1d84000.ufshc} 3
++    symlink /dev/block/platform/soc/${ro.boot.bootdevice:-1d84000.ufshc} /dev/block/bootdevice
+diff --git a/device/sony/pdx256/init/init.recovery.usb.rc b/device/sony/pdx256/init/init.recovery.usb.rc
+new file mode 100644
+index 0000000..9e80ebf
+--- /dev/null
++++ b/device/sony/pdx256/init/init.recovery.usb.rc
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: Apache-2.0
++# Keep TeamWin's import valid without its legacy android_usb actions.
++# init.rc provides the configfs actions. init.recovery.qcom.rc selects them.
+diff --git a/device/sony/pdx256/init/pdx256-cpu.sh b/device/sony/pdx256/init/pdx256-cpu.sh
+new file mode 100644
+index 0000000..c172c1d
+--- /dev/null
++++ b/device/sony/pdx256/init/pdx256-cpu.sh
+@@ -0,0 +1,26 @@
++#!/system/bin/sh
++# SPDX-License-Identifier: Apache-2.0
++# Limits the frequency of every processor policy in the recovery. Started by
++# init. It repeats for a while, because the frequency driver may appear after
++# init has started this script.
++LIMIT=1500000
++SYS=${PDX256_SYS:-/sys}
++LOG=${PDX256_LOG:-/dev/kmsg}
++PAUSES=${PDX256_PAUSES:-0 2 5 10 20}
++
++limit() {
++    for policy in "$SYS"/devices/system/cpu/cpufreq/policy*; do
++        [ -f "$policy/scaling_max_freq" ] || continue
++        was=$(cat "$policy/scaling_max_freq" 2>/dev/null)
++        [ -n "$was" ] && [ "$was" -le "$LIMIT" ] 2>/dev/null && continue
++        echo "$LIMIT" > "$policy/scaling_max_freq" 2>/dev/null
++        now=$(cat "$policy/scaling_max_freq" 2>/dev/null)
++        echo "pdx256: ${policy##*/} limited to $now kHz, was $was" > "$LOG" 2>/dev/null
++    done
++}
++
++for pause in $PAUSES; do
++    sleep "$pause"
++    limit
++done
++exit 0
+diff --git a/device/sony/pdx256/init/pdx256-start.rc b/device/sony/pdx256/init/pdx256-start.rc
+new file mode 100644
+index 0000000..2d1e46c
+--- /dev/null
++++ b/device/sony/pdx256/init/pdx256-start.rc
+@@ -0,0 +1,30 @@
++# SPDX-License-Identifier: Apache-2.0
++# pdx256 start-up additions.
++#
++# The kernel and the vendor's SELinux labels come from the phone, not from
++# this image. The policy built here has no label for the display node
++# /dev/dri/card0, so the recovery may not open it, and it forbids init to
++# write unlabelled sysfs files, so the USB controller is never switched to
++# device mode and the backlight is never set. Until the image carries its own
++# labels and rules, enforcement is switched off when the session starts.
++# This works in a userdebug build only, where init may start the su domain.
++on early-init
++    exec u:r:su:s0 root root -- /system/bin/setenforce 0
++    write /dev/kmsg "pdx256: SELinux enforcement off for this recovery session"
++
++# The service manager in this image names its loader as
++# /system/bin/bootstrap/linker64. The recovery's own loader serves.
++on early-init
++    mkdir /system/bin/bootstrap 0755 root root
++    symlink /system/bin/linker64 /system/bin/bootstrap/linker64
++
++# Limits the processor frequency. See pdx256-cpu.sh.
++service pdx256-cpu /system/bin/sh /system/bin/pdx256-cpu.sh
++    user root
++    group root
++    seclabel u:r:su:s0
++    disabled
++    oneshot
++
++on init
++    start pdx256-cpu
+diff --git a/device/sony/pdx256/init/recovery.fstab b/device/sony/pdx256/init/recovery.fstab
+new file mode 100644
+index 0000000..84d5744
+--- /dev/null
++++ b/device/sony/pdx256/init/recovery.fstab
+@@ -0,0 +1,15 @@
++# Recovery fstab v2 for XQ-FS72. Stage 1.
++# The seven logical partitions stay read-only without journal replay.
++system       /system       ext4 ro,noload wait,slotselect,avb=vbmeta_system,logical
++system_ext   /system_ext   ext4 ro,noload wait,slotselect,avb=vbmeta_system,logical
++product      /product      ext4 ro,noload wait,slotselect,avb=vbmeta_system,logical
++vendor       /vendor       ext4 ro,noload wait,slotselect,avb=vbmeta,logical
++vendor_dlkm  /vendor_dlkm  ext4 ro,noload wait,slotselect,avb=vbmeta,logical
++system_dlkm  /system_dlkm  ext4 ro,noload wait,slotselect,avb=vbmeta,logical
++odm          /odm          ext4 ro,noload wait,slotselect,avb=vbmeta,logical
++
++# Devices and mount options as in the firmware's own tables. Data carries the
++# options of the running system, so a format here matches what it expects.
++/dev/block/bootdevice/by-name/metadata /metadata f2fs noatime,nosuid,nodev,discard wait,check,formattable,first_stage_mount
++/dev/block/bootdevice/by-name/userdata /data f2fs noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier,inlinecrypt latemount,wait,check,formattable,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0,keydirectory=/metadata/vold/metadata_encryption,metadata_encryption=aes-256-xts:wrappedkey_v0,quota,reservedsize=128M,sysfs_path=/sys/devices/platform/soc/1d84000.ufshc,checkpoint=fs
++/dev/block/bootdevice/by-name/misc /misc emmc defaults defaults
+diff --git a/device/sony/pdx256/init/twrp.flags b/device/sony/pdx256/init/twrp.flags
+new file mode 100644
+index 0000000..4525bd5
+--- /dev/null
++++ b/device/sony/pdx256/init/twrp.flags
+@@ -0,0 +1,10 @@
++# TeamWin's own table. Image targets of the running slot and the SD card.
++# The super partition is not an image target here.
++/boot           emmc  /dev/block/bootdevice/by-name/boot           flags=slotselect;display="Boot";backup=1;flashimg=1
++/init_boot      emmc  /dev/block/bootdevice/by-name/init_boot      flags=slotselect;display="Init Boot";backup=1;flashimg=1
++/vendor_boot    emmc  /dev/block/bootdevice/by-name/vendor_boot    flags=slotselect;display="Vendor Boot";backup=1;flashimg=1
++/dtbo           emmc  /dev/block/bootdevice/by-name/dtbo           flags=slotselect;display="DTBO";backup=1;flashimg=1
++/recovery       emmc  /dev/block/bootdevice/by-name/recovery       flags=slotselect;display="Recovery";backup=1;flashimg=1
++/vbmeta         emmc  /dev/block/bootdevice/by-name/vbmeta         flags=slotselect;display="VBMeta";backup=1;flashimg=1
++/vbmeta_system  emmc  /dev/block/bootdevice/by-name/vbmeta_system  flags=slotselect;display="VBMeta System";backup=1;flashimg=1
++/external_sd    auto  /dev/block/mmcblk1p1 /dev/block/mmcblk1      flags=display="MicroSD";storage;wipeingui;removable
+diff --git a/device/sony/pdx256/slots/Android.bp b/device/sony/pdx256/slots/Android.bp
+new file mode 100644
+index 0000000..c24bd6a
+--- /dev/null
++++ b/device/sony/pdx256/slots/Android.bp
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: Apache-2.0
++// Read-only slot service for the XQ-FS72 recovery. See BootControl.cpp.
++// The file name must start with android.hardware.boot@1.0-impl: programs in
++// the recovery find the library by that name in /system/lib64/hw.
++cc_library_shared {
++    name: "android.hardware.boot@1.0-impl-pdx256",
++    recovery: true,
++    relative_install_path: "hw",
++    srcs: ["BootControl.cpp"],
++    cflags: [
++        "-Wall",
++        "-Wno-error",
++    ],
++    shared_libs: [
++        "libhidlbase",
++        "libutils",
++        "android.hardware.boot@1.0",
++    ],
++}
+diff --git a/device/sony/pdx256/slots/BootControl.cpp b/device/sony/pdx256/slots/BootControl.cpp
+new file mode 100644
+index 0000000..631ce22
+--- /dev/null
++++ b/device/sony/pdx256/slots/BootControl.cpp
+@@ -0,0 +1,139 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// Read-only slot service for the XQ-FS72 recovery.
++//
++// The recovery's fastboot mode and TeamWin ask this interface which slot is
++// running. With no answer the fastboot mode treats the phone as one without
++// slots: it adds no suffix to partition names and reads the table of the
++// logical partitions from copy 0 whichever slot is running.
++//
++// This library answers from the bootloader's own statement, the property
++// ro.boot.slot_suffix, and changes nothing on the phone. Every request to
++// switch, mark or disable a slot is refused and logged. Switching slots stays
++// with the bootloader's fastboot mode.
++//
++// Not read from the phone, and therefore fixed answers: every slot is
++// reported as bootable, and only the running slot as marked successful.
++
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/system_properties.h>
++#include <sys/types.h>
++#include <unistd.h>
++
++#include <android/hardware/boot/1.0/IBootControl.h>
++#include <hidl/Status.h>
++
++namespace android {
++namespace hardware {
++namespace boot {
++namespace V1_0 {
++namespace implementation {
++
++using ::android::hardware::boot::V1_0::BoolResult;
++using ::android::hardware::boot::V1_0::CommandResult;
++using ::android::hardware::boot::V1_0::IBootControl;
++using ::android::hardware::hidl_string;
++using ::android::hardware::Return;
++using ::android::hardware::Void;
++
++namespace {
++
++constexpr uint32_t kSlots = 2;
++const char* const kSuffix[kSlots] = {"_a", "_b"};
++const char kRefused[] = "this recovery does not change slots, use the bootloader's fastboot mode";
++
++// One line in the kernel log. The recovery's own log service may not run.
++void note(const char* what, const char* detail) {
++    char line[200];
++    int length = snprintf(line, sizeof(line), "pdx256 slot service: %s%s\n", what, detail);
++    if (length <= 0) return;
++    if (length >= static_cast<int>(sizeof(line))) length = static_cast<int>(sizeof(line)) - 1;
++    int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
++    if (fd < 0) return;
++    ssize_t done = write(fd, line, static_cast<size_t>(length));
++    (void)done;
++    close(fd);
++}
++
++// The slot the bootloader started, or -1 when it named none of the two.
++int runningSlot() {
++    char value[PROP_VALUE_MAX] = {};
++    __system_property_get("ro.boot.slot_suffix", value);
++    for (uint32_t slot = 0; slot < kSlots; slot++) {
++        if (strcmp(value, kSuffix[slot]) == 0) return static_cast<int>(slot);
++    }
++    return -1;
++}
++
++CommandResult refuse(const char* request) {
++    note("refused to ", request);
++    CommandResult result;
++    result.success = false;
++    result.errMsg = kRefused;
++    return result;
++}
++
++struct BootControl : public IBootControl {
++    explicit BootControl(uint32_t slot) : mSlot(slot) {}
++
++    Return<uint32_t> getNumberSlots() override { return kSlots; }
++
++    Return<uint32_t> getCurrentSlot() override { return mSlot; }
++
++    Return<void> markBootSuccessful(markBootSuccessful_cb _hidl_cb) override {
++        _hidl_cb(refuse("mark the running slot successful"));
++        return Void();
++    }
++
++    Return<void> setActiveBootSlot(uint32_t, setActiveBootSlot_cb _hidl_cb) override {
++        _hidl_cb(refuse("make another slot the active one"));
++        return Void();
++    }
++
++    Return<void> setSlotAsUnbootable(uint32_t, setSlotAsUnbootable_cb _hidl_cb) override {
++        _hidl_cb(refuse("mark a slot unbootable"));
++        return Void();
++    }
++
++    Return<BoolResult> isSlotBootable(uint32_t slot) override {
++        if (slot >= kSlots) return BoolResult::INVALID_SLOT;
++        return BoolResult::TRUE;
++    }
++
++    Return<BoolResult> isSlotMarkedSuccessful(uint32_t slot) override {
++        if (slot >= kSlots) return BoolResult::INVALID_SLOT;
++        return slot == mSlot ? BoolResult::TRUE : BoolResult::FALSE;
++    }
++
++    Return<void> getSuffix(uint32_t slot, getSuffix_cb _hidl_cb) override {
++        hidl_string suffix;
++        if (slot < kSlots) suffix = kSuffix[slot];
++        _hidl_cb(suffix);
++        return Void();
++    }
++
++  private:
++    const uint32_t mSlot;
++};
++
++}  // namespace
++
++// Looked up by name when a program in the recovery asks for the interface.
++extern "C" IBootControl* HIDL_FETCH_IBootControl(const char*) {
++    int slot = runningSlot();
++    if (slot < 0) {
++        note("the bootloader named no slot, ", "so there is no service");
++        return nullptr;
++    }
++    note("read only, running slot ", kSuffix[slot]);
++    return new BootControl(static_cast<uint32_t>(slot));
++}
++
++}  // namespace implementation
++}  // namespace V1_0
++}  // namespace boot
++}  // namespace hardware
++}  // namespace android
+diff --git a/device/sony/pdx256/twrp_pdx256.mk b/device/sony/pdx256/twrp_pdx256.mk
+new file mode 100644
+index 0000000..2a0c346
+--- /dev/null
++++ b/device/sony/pdx256/twrp_pdx256.mk
+@@ -0,0 +1,38 @@
++# SPDX-License-Identifier: Apache-2.0
++# PC experiment. Keep in a dedicated TeamWin checkout, separate from Lineage.
++$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
++$(call inherit-product, $(SRC_TARGET_DIR)/product/base.mk)
++$(call inherit-product, $(SRC_TARGET_DIR)/product/virtual_ab_ota/launch_with_vendor_ramdisk.mk)
++$(call inherit-product, device/sony/pdx256/device.mk)
++$(call inherit-product, vendor/twrp/config/common.mk)
++
++PRODUCT_NAME := twrp_pdx256
++PRODUCT_DEVICE := pdx256
++PRODUCT_MODEL := XQ-FS72
++PRODUCT_MANUFACTURER := Sony
++PRODUCT_BRAND := Sony
++
++# TeamWin android-14.1 needs this explicit opt-in with TARGET_NO_KERNEL.
++PRODUCT_BUILD_RECOVERY_IMAGE := true
++PRODUCT_BUILD_BOOT_IMAGE := false
++PRODUCT_BUILD_INIT_BOOT_IMAGE := false
++PRODUCT_BUILD_VENDOR_BOOT_IMAGE := false
++PRODUCT_BUILD_VENDOR_KERNEL_BOOT_IMAGE := false
++PRODUCT_BUILD_DEBUG_BOOT_IMAGE := false
++PRODUCT_BUILD_DEBUG_VENDOR_BOOT_IMAGE := false
++PRODUCT_BUILD_VBMETA_IMAGE := false
++PRODUCT_BUILD_PVMFW_IMAGE := false
++PRODUCT_BUILD_SUPER_PARTITION := false
++PRODUCT_BUILD_SUPER_EMPTY_IMAGE := false
++PRODUCT_BUILD_USERDATA_IMAGE := false
++PRODUCT_BUILD_CACHE_IMAGE := false
++PRODUCT_BUILD_SYSTEM_IMAGE := false
++PRODUCT_BUILD_SYSTEM_OTHER_IMAGE := false
++PRODUCT_BUILD_PRODUCT_IMAGE := false
++PRODUCT_BUILD_SYSTEM_EXT_IMAGE := false
++PRODUCT_BUILD_VENDOR_IMAGE := false
++PRODUCT_BUILD_ODM_IMAGE := false
++PRODUCT_BUILD_SYSTEM_DLKM_IMAGE := false
++PRODUCT_BUILD_VENDOR_DLKM_IMAGE := false
++PRODUCT_BUILD_ODM_DLKM_IMAGE := false
++PRODUCT_BUILD_GENERIC_OTA_PACKAGE := false
+diff --git a/device/sony/pdx256/vendorsetup.sh b/device/sony/pdx256/vendorsetup.sh
+new file mode 100644
+index 0000000..f067bb9
+--- /dev/null
++++ b/device/sony/pdx256/vendorsetup.sh
+@@ -0,0 +1,10 @@
++#!/bin/bash
++export FOX_DISABLE_UPDATEZIP=1
++export FOX_DELETE_INITD_ADDON=1
++export FOX_BUILD_DEVICE=pdx256
++export FOX_BUILD_TYPE=Unofficial
++export FOX_VIRTUAL_AB_DEVICE=1
++export FOX_AB_DEVICE=1
++export OF_AB_DEVICE_WITH_RECOVERY_PARTITION=1
++export OF_DISABLE_MIUI_SPECIFIC_FEATURES=1
++export OF_DONT_PATCH_ON_FRESH_INSTALLATION=1

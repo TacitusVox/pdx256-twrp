@@ -343,6 +343,8 @@ PATCHES_PRIOR = {TEAMWIN: ('''		// pdx256: the fastboot program maps logical par
 ''', TEAMWIN_OLD)}
 
 
+# Files of the tree that get the content of another one; see FOX_FONTS.
+COPIES = {}
 ENV_EXTRA = {}
 # A file of settings some trees' own packaging step reads; see FOX_ENV.
 ENV_FILE = None
@@ -977,6 +979,7 @@ BATTERY_MARK = b'TW_NO_BATT_PERCENT := true'
 # 4. The fastboot mode already releases the running slot's logical
 #    partitions, in other words than TeamWin's; the other slot's are added.
 # 5. Two entries are taken off its Install Image page, see FOX_DATA.
+# 6. Five fonts get the content of a free one, see FOX_FONTS.
 FOX_SIGN = 'bootable/recovery/orangefox.mk'
 FOX_WORK = 'pdx256-fox-s1'
 FOX_OUT = 'out-pdx256-fox'
@@ -1056,6 +1059,13 @@ FOX_REPACK_NEW = '''\t{\t// pdx256: it would write the recovery of both slots.
 '''
 FOX_REPACK_MARK = b'pdx256: Install Ramdisk is not offered'
 
+# Google Sans, Euclid Flex and Chococooky may not be passed on: their own licence texts forbid it.
+# Pages and settings of OrangeFox name the files, so they stay, with the free Inter Display inside.
+FONTS = 'bootable/recovery/gui/theme/common/fonts'
+FOX_FONTS = {'GoogleSans-Medium.ttf': 'InterDisplay-Medium.ttf', 'GoogleSans-Regular.ttf': 'InterDisplay-Regular.ttf',
+             'EuclidFlex-Medium.ttf': 'InterDisplay-Medium.ttf', 'EuclidFlex-Regular.ttf': 'InterDisplay-Regular.ttf',
+             'Chococooky.ttf': 'InterDisplay-Regular.ttf'}
+
 FOX_ENTRY_OLD = '''		if (android::base::GetBoolProperty("ro.boot.dynamic_partitions", false)) {
 			PartitionManager.Unmap_Super_Devices();
 		}
@@ -1102,6 +1112,7 @@ def orangefox(out=None):
         DISPLAY_ADD={FOX_RES: FOX_RES_ADD}, DISPLAY_WANT={FOX_RES: FOX_RES_WANT},
         # OrangeFox's own splash page stays as it is.
         SPLASH_PINNED=FOX_SPLASH, SPLASH_FIXED=FOX_SPLASH, SPLASH_FIX=(),
+        COPIES={f'{FONTS}/{name}': f'{FONTS}/{source}' for name, source in FOX_FONTS.items()},
         ENV_EXTRA=dict(FOX_SETTINGS), ENV_FILE=FOX_ENV)
 
 
@@ -1218,6 +1229,10 @@ class Place:
         for name in PATCHES:
             source = self.tree / name
             result[name] = patch_state(name, source.read_bytes() if source.is_file() else None)
+        for name, source in COPIES.items():
+            got = digest(self.tree / name)
+            if got is not None:         # a tree without the file needs nothing in its place
+                result[name] = 'stage1' if got == digest(self.tree / source) else 'before'
         return result
 
     def variant(self):
@@ -1245,7 +1260,7 @@ def apply(place, force=False, diag=False):
         say('Already applied. Nothing to do.')
         return
     for name, want in DISPLAY.items():
-        need(digest(place.display / name) == want,
+        need(state[MINUI + '/' + name] == 'stage1' or digest(place.display / name) == want,
              f'{place.display / name} is missing or is another version of the display port.\n'
              'Nothing was changed.')
     need(state[SPLASH] in ('before', 'stage1'),
@@ -1262,6 +1277,10 @@ def apply(place, force=False, diag=False):
         need(state[name] in ('before', 'stage1', 'prior'),
              f'{place.tree / name} is missing or does not have the lines\n'
              'this tool changes in the form it expects. Nothing was changed.')
+    for name, source in COPIES.items():
+        need(name not in state or (place.tree / source).is_file(),
+             f'{place.tree / source} is not in the tree.\n'
+             f'It takes the place of {Path(name).name}, which may not be passed on. Nothing was changed.')
     strange = [name for name, value in state.items()
                if value == 'other' and name.startswith(DEVICE)]
     need(force or not strange,
@@ -1324,6 +1343,15 @@ def apply(place, force=False, diag=False):
         made = patch_text(name, original)
         need(patch_state(name, made) == 'stage1', f'{name} did not come out as expected')
         publish(place.tree / name, made)
+    for name, source in COPIES.items():
+        if state.get(name) != 'before':
+            continue
+        original = (place.tree / name).read_bytes()
+        if listing.get(name) != sha(original):
+            publish(place.saved / name, original)
+            listing[name] = sha(original)
+            publish(record, (json.dumps(listing, indent=1, sort_keys=True) + '\n').encode())
+        publish(place.tree / name, (place.tree / source).read_bytes())
     if state[SPLASH] == 'before':
         made = rewrite((place.tree / SPLASH).read_bytes(), SPLASH_FIX, 'splash.xml')
         need(sha(made) == SPLASH_FIXED, 'splash.xml did not come out as expected')
@@ -1336,6 +1364,8 @@ def apply(place, force=False, diag=False):
         elif (place.device / name).is_file():
             (place.device / name).unlink()
     for name in DISPLAY:
+        if state[MINUI + '/' + name] == 'stage1':
+            continue
         made = display_text(name, (place.display / name).read_bytes())
         need(sha(made) == display_want(name), f'{name} did not come out as expected')
         publish(place.minui / name, made)
@@ -1662,6 +1692,10 @@ def inspect(path, variant=None):
              ('no battery level is shown', BATTERY_MARK in body)]
     rows.append(('"Install Ramdisk" is not offered', FOX_REPACK_MARK in body) if fox else
                 ('the TWRP app is not offered', APP_MARK in body))
+    if fox:
+        fonts = {name: target(files, 'twres/fonts/' + name) for name in (*FOX_FONTS, *FOX_FONTS.values())}
+        left = [name for name, source in FOX_FONTS.items() if fonts[name] not in (None, fonts[source])]
+        rows.append(('no font that may not be passed on' + ''.join(f'\n         {name}' for name in left), not left))
     body = target(files, 'system/bin/fastbootd') or b''
     rows.append(('fastboot program hands back unreadable battery data, so "getvar all" ends',
                  FASTBOOT_MARK in body and FASTBOOT_GONE not in body))
@@ -1778,6 +1812,14 @@ def refresh_splash(place):
     return True
 
 
+def refresh_copies(place):
+    """Bring the files of COPIES in the recovery tree of the build up to date, for the same reason."""
+    for name in COPIES:
+        source, copy = place.tree / name, place.tree / OUT / PRODUCT / 'recovery/root/twres/fonts' / Path(name).name
+        if source.is_file() and copy.is_file() and digest(copy) != digest(source):
+            publish(copy, source.read_bytes())
+
+
 # --- the sources of an image ------------------------------------------------
 # The recoveries are free software under the GPL: whoever passes an image on
 # has to name the source of exactly that image. After the next sync of the
@@ -1785,9 +1827,6 @@ def refresh_splash(place):
 # both files into the zip.
 SOURCES, CHANGES = '.sources.txt', '.changes.patch'
 BYTES = 'utf-8', 'surrogateescape'       # old sources are not all UTF-8, and a patch has to give back every byte
-OWN_PROJECTS = ('bootable/recovery', 'vendor/recovery')     # OrangeFox's sync script adds these without repo
-
-
 def git(folder, *args):
     """What git prints there, or '' when it fails. A difference gives the code 1."""
     done = subprocess.run(['git', '-C', str(folder), *args], capture_output=True,
@@ -1796,10 +1835,23 @@ def git(folder, *args):
 
 
 def projects(tree):
+    """What repo knows, and what was cloned beside it. OrangeFox's own script does that."""
     listed = tree / '.repo/project.list'
-    names = set(listed.read_text().splitlines() if listed.is_file() else ())
-    names |= {name for name in OWN_PROJECTS if (tree / name / '.git').exists()}
-    return sorted(name for name in names if name and (tree / name).is_dir())
+    names = {name for name in (listed.read_text().splitlines() if listed.is_file() else ())
+             if name and (tree / name).is_dir()}
+    folders = ['']
+    while folders:
+        above = folders.pop()
+        for entry in os.scandir(tree / above):
+            name = os.path.join(above, entry.name)
+            if (name in names or name == DEVICE or not entry.is_dir(follow_symlinks=False)
+                    or not above and (entry.name == '.repo' or entry.name.startswith('out'))):
+                continue
+            if (tree / name / '.git').exists():
+                names.add(name)
+            else:
+                folders.append(name)
+    return sorted(names)
 
 
 def new_file(tree, name):
@@ -1813,12 +1865,16 @@ def new_file(tree, name):
 def write_sources(place, stem, image=None):
     """Every project with its address and revision, and every change in the tree as one patch."""
     tree, rows, patch, extra = place.tree, [], [], []
+    # A patch holds the old content of a changed file as well, and these files may not be passed on.
+    copied = {name: source for name, source in COPIES.items()
+              if digest(tree / name) is not None and digest(tree / name) == digest(tree / source)}
     for name in projects(tree):
         address = git(tree / name, 'config', '--get-regexp', r'^remote\..*\.url$').split()
         rows.append(' '.join((name, re.sub(r'//[^/@]*@', '//', address[1]) if address else 'unknown',
                               git(tree / name, 'rev-parse', 'HEAD').strip() or 'unknown')))
         patch.append(git(tree / name, 'diff', '--binary', '--no-ext-diff', '--no-color', f'--src-prefix=a/{name}/',
-                         f'--dst-prefix=b/{name}/', 'HEAD'))
+                         f'--dst-prefix=b/{name}/', 'HEAD', '--', '.',
+                         *(':(exclude)' + file[len(name) + 1:] for file in copied if file.startswith(name + '/'))))
         others = git(tree / name, 'ls-files', '-z', '--others', '--exclude-standard')
         extra += [f'{name}/{file}' for file in others.split('\0') if file]
     extra += [str(path.relative_to(tree)) for path in sorted(place.device.rglob('*'))
@@ -1833,6 +1889,7 @@ def write_sources(place, stem, image=None):
     # Without an image the tree may still hold what an earlier version of this tool put in, so no build number.
     head += f'build {BUILD}\n# image {digest(image)}\n' if image else 'as the tree is now\n'
     head += ''.join(f'# not in the patch, because it is no text: {name}\n' for name in unread)
+    head += ''.join(f'# not in the patch: {name} is a copy of {Path(source).name} beside it\n' for name, source in copied.items())
     home = str(Path.home())         # it holds the user's name. "$(OUT)/root/..." is another thing
     named = re.compile(r'(?<![\w)])' + re.escape(home) + r'(?![\w-])')
     place.work.mkdir(parents=True, exist_ok=True)
@@ -1856,6 +1913,7 @@ def build(place, jobs):
     env = environment(place)
     forget_copies(place)
     refresh_splash(place)
+    refresh_copies(place)
     command = ['build/soong/soong_ui.bash', '--make-mode', f'-j{jobs}', 'recoveryimage']
     say('Building. This can take from several minutes to more than an hour.')
     say('  ' + ' '.join(command))
@@ -1882,6 +1940,10 @@ def build(place, jobs):
     good = inspect(place.image, variant)
     result = place.work / (DIAG_RESULT if variant == 'diag' else RESULT)
     place.work.mkdir(parents=True, exist_ok=True)
+    earlier = result.with_name('earlier-' + result.name)
+    if result.is_file() and not earlier.exists() and digest(result) != digest(place.image):
+        shutil.copyfile(result, earlier)
+        say(f'The image that was there is kept as {earlier}')
     shutil.copyfile(place.image, result)
     say()
     if good:
@@ -1890,7 +1952,7 @@ def build(place, jobs):
         except OSError as error:        # the image is good all the same
             say(f'NOTE: the sources were not written down ({error}). Build once more before you publish this image.')
         say(f'BUILD PASSED | {result}')
-        say('Do not write it to the phone yet. It has not run on any phone.')
+        say('It has not run on any phone yet. Have the recovery that is on the phone now at hand before you write it.')
     else:
         say(f'BUILT, BUT A CHECK FAILED | {result}')
         say('Do not write it to the phone. Send this output back.')

@@ -1,6 +1,6 @@
 # Sources and licences
 
-What the two published images were built from, how that is known, and what is still missing.
+What the two published images were built from, how that is known, and which licences hold.
 
 ## The images of 23 December 2026
 
@@ -14,33 +14,48 @@ What the two published images were built from, how that is known, and what is st
 
 "dirty" in the first name means that the sources had local changes. They are the ones in this folder.
 
-## Known
+## The record
 
-- **Both recovery revisions.** The images name them, and they were read in the trees as well.
-- **OrangeFox's packaging,** [vendor/recovery](https://gitlab.com/OrangeFox/vendor/recovery), branch `main`, commit
-  `1998cfcaca9bb247ea20d587e565676faa281de9`. It was recorded on the computer that built the image, and 58 files of the image are
-  the files of this commit, `magiskboot` and `bash` among them. Its file `Files/fox_vendor_prebuilts_repos.txt` says where its
-  ready-made programs come from.
-- **The projects at a fixed tag.** 627 of the 657 projects of the TeamWin tree and 626 of the 656 projects of OrangeFox's
-  manifest are fixed at `android-14.0.0_r67` by the manifests themselves:
-  [twrp-14.1](https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp/tree/twrp-14.1) (commit
-  `cb31ddec08f495d3f70631b22140642d0045ba0d`) and [twrp-14](https://github.com/nebrassy/platform_manifest_twrp_aosp/tree/twrp-14)
-  (commit `49f2d6950edd2dc87c213636a8a680ca5c97e52c`). For TeamWin, `external/guava` was
-  [added](local_manifests/guava.xml) at the same tag.
-- **What this project changed.** The device files, [teamwin-local.patch](teamwin-local.patch), the display files and everything in
-  [recovery_stage1.py](recovery_stage1.py).
+Both trees were read with `recovery_stage1.py sources` on 28 December 2026, on the computer that built the images, before
+anything in the trees was changed for the next build:
 
-## Concluded, not recorded
+| | TWRP | OrangeFox |
+| --- | --- | --- |
+| Address and revision of every project | [658 projects](revisions/build1-twrp.sources.txt) | [661 projects](revisions/build1-orangefox.sources.txt) |
+| Every change to them, and the folder of this phone | [patch](revisions/build1-twrp.changes.patch) | [patch](revisions/build1-orangefox.changes.patch) |
 
-The other projects follow a branch. Their commits are in [revisions/teamwin.txt](revisions/teamwin.txt) and
-[revisions/orangefox.txt](revisions/orangefox.txt). They were read from the public servers on 25 December 2026. The trees were
-downloaded around 20 December 2026, and every commit in the lists is older than that. So the download should have brought exactly
-these. Nobody has compared the lists with the trees yet.
+These are the trees that the images came from:
 
-## Not known here
+- The revisions of both recoveries are the ones that the images name.
+- The five device files that go into an image as they are lie in both images, byte for byte.
+- The board file does not have the line that the tool of the release tag adds (see below). So no later tool had been there.
 
-- The lists that `repo manifest -r` writes from the two trees themselves. Only they can confirm the conclusion above.
-- Whether a project other than `bootable/recovery` has local changes in one of the trees.
+The changes come from two places:
+
+- **This project:** the device folder, the display files, `fastboot/device/variables.cpp` and everything in `bootable/recovery`. Three of
+  the changes to TeamWin's sources are in [teamwin-local.patch](teamwin-local.patch), the others in the tool. The tool does not
+  use `vendorsetup.sh` in the OrangeFox folder. Its nine settings stand in the board file as well.
+- **OrangeFox's download script:** eight files in `build/make`, `system/core/fs_mgr/liblp` and `vendor/twrp` of the OrangeFox tree.
+  They have, line by line, the patches of
+  [its commit of 10 December 2026](https://gitlab.com/OrangeFox/sync/-/tree/d13bd8f021bb3c5223fc354e9e623dd01619f380/patches).
+
+Two more things about OrangeFox:
+
+- Its ready-made programs come from [vendor/recovery](https://gitlab.com/OrangeFox/vendor/recovery). 58 files of the image are the
+  files of the recorded commit, `magiskboot` and `bash` among them. `Files/fox_vendor_prebuilts_repos.txt` there says where they
+  come from.
+- The script also downloads `external/se_omapi`. It is not in the list, because the tool did not look for such folders yet.
+  Nothing in the image comes from it: OrangeFox builds it in only with `TW_INCLUDE_OMAPI`, which is not set here.
+
+To get a project as it was, take its line from the list:
+
+```bash
+git init recovery && cd recovery
+git fetch --depth 1 https://github.com/TeamWin/android_bootable_recovery 426b747737e7ce9e9e17da5b4d2ba883f296aec7
+git checkout FETCH_HEAD
+```
+
+The patch goes on with `git apply` in the top folder of a tree. [README.md](README.md) has the whole way to an image.
 
 ## Difference between the images and the tool
 
@@ -76,6 +91,7 @@ The texts are in the root of this repository: [GPL 2](../../COPYING-GPL-2), [GPL
 | [init.recovery.qcom.rc](device/sony/pdx256/init/init.recovery.qcom.rc) | BSD 3-clause, from a file of The Linux Foundation. The text is in it. The images were built before it was added |
 | The text in [recovery_stage1.py](recovery_stage1.py) that goes into sources of TeamWin and OrangeFox | that of the changed files: mostly GPL 3 or later, but Apache 2.0 for `variables.cpp`, `graphics_drm.cpp` and `minuitwrp/resources.cpp`, and public domain for `rand.c` and `rand.h` |
 | [teamwin-local.patch](teamwin-local.patch) | that of the changed files |
+| The two patches in [revisions](revisions/) | that of the changed files. Their copy of `init.recovery.qcom.rc` is the old one, which names a wrong licence: the first line of this table holds |
 | [../../src/kms528.py](../../src/kms528.py), [../../src/export_kms535.py](../../src/export_kms535.py) | GPL 3 or later |
 
 **In the images.** The recovery itself is under GPL 3 or later. These programs in the images are under the GPL too, some under
@@ -94,4 +110,6 @@ version 2, some under version 3. Their source is the folder in the tree at the r
 | OrangeFox only: `magiskboot` and `bash` in `sbin` | ready-made, from `vendor/recovery` |
 
 Most other programs come from Android and are under Apache 2.0. OrangeFox's `zip` in `sbin` is ready-made from `vendor/recovery`
-too, and under the Info-ZIP licence. Fonts have licences of their own.
+too, and under the Info-ZIP licence. Fonts have licences of their own. The tool puts the free Inter Display in the place of
+OrangeFox's Google Sans, Euclid Flex and Chococooky, whose licence texts do not allow passing them on. The image of 23 December
+2026 was built before that.

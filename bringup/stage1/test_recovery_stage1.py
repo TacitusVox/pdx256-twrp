@@ -497,6 +497,14 @@ class Images(unittest.TestCase):
         code, text = self.check(entries)
         self.assertEqual(code, 0, text)
         self.assertNotIn('splash page', text)
+        for name, body in (('GoogleSans-Medium.ttf', b'inter'), ('InterDisplay-Medium.ttf', b'inter'), ('Chococooky.ttf', b'old')):
+            entries['twres/fonts/' + name] = (0o100644, body)
+        code, text = self.check(entries)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL no font that may not be passed on\n         Chococooky.ttf\n', text)
+        self.assertEqual(text.count('FAIL '), 1, text)
+        del entries['twres/fonts/Chococooky.ttf']
+        self.assertEqual(self.check(entries)[0], 0)
         for without, extra, row in (((s1.SLOT_MARK,), s1.FOX_REPACK_MARK, 'recovery stays with its slot'),
                                     ((), b'', '"Install Ramdisk" is not offered')):
             entries['system/bin/recovery'] = (0o100755, recovery_program(without=without, extra=extra))
@@ -693,6 +701,19 @@ class Tree(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual((self.device / 'BoardConfig.mk').read_bytes(), self.old['BoardConfig.mk'])
         self.assertEqual((self.minui / 'truetype.cpp').read_text(), '// upstream truetype.cpp\n')
+
+    def test_display_files_that_are_in_place_need_no_folder(self):
+        self.go('apply')
+        shutil.rmtree(self.display)
+        (self.tree / s1.SCREEN).write_bytes(self.sources[s1.SCREEN])
+        self.assertIn('not applied', self.go('state')[1])
+        code, text = self.go('apply')
+        self.assertEqual(code, 0, text)
+        self.assertIn('Stage 1 is applied.', self.go('state')[1])
+        (self.minui / 'truetype.cpp').write_text('// another one\n')
+        code, text = self.go('apply')
+        self.assertEqual(code, 2)
+        self.assertIn('truetype.cpp is missing', text)
 
     def test_diagnostic_variant_and_back(self):
         self.go('apply')
@@ -1131,8 +1152,12 @@ TW_NO_BATT_PERCENT := true
                'system/core/old words.txt': (b'caf\xe9 one\n', b'caf\xe9 two\n')}      # text, but not UTF-8
         for name, (before, _) in odd.items():
             (self.tree / name).write_bytes(before)
+        for name in ('external/added', 'out-elsewhere/clone'):      # one that repo does not know, and no source
+            (self.tree / name).mkdir(parents=True)
+            (self.tree / name / 'Android.bp').write_text('\n')
         for name, address in (('bootable/recovery', 'https://me:secret@example.org/recovery'),
-                              ('system/core', 'https://example.org/core')):
+                              ('system/core', 'https://example.org/core'), ('external/added', 'https://example.org/added'),
+                              ('out-elsewhere/clone', 'https://example.org/clone')):
             folder = self.tree / name
             git(folder, 'init', '-q')
             git(folder, 'remote', 'add', 'origin', address)
@@ -1156,6 +1181,7 @@ TW_NO_BATT_PERCENT := true
         self.assertIn(f'\n# image {sha((self.work / s1.RESULT).read_bytes())}\n', listing)
         self.assertEqual([line for line in listing.splitlines() if not line.startswith('#')], [
             f'bootable/recovery https://example.org/recovery {heads["bootable/recovery"]}',
+            f'external/added https://example.org/added {heads["external/added"]}',
             f'system/core https://example.org/core {heads["system/core"]}'])
         self.assertNotIn('secret', listing)
         self.assertNotIn(str(self.tree), listing)
@@ -1228,7 +1254,7 @@ TW_NO_BATT_PERCENT := true
         code, text = self.go('build', '-j', '3')
         self.assertEqual(code, 0, text)
         self.assertIn('BUILD PASSED', text)
-        self.assertIn('Do not write it to the phone yet', text)
+        self.assertIn('It has not run on any phone yet', text)
         self.assertEqual((self.tree / 'driver.txt').read_text().split(),
                          ['twrp_pdx256', 'ap2a', 'userdebug', s1.OUT, 'builder', 'pdx256',
                           '--make-mode', '-j3', 'recoveryimage'])
@@ -1237,6 +1263,7 @@ TW_NO_BATT_PERCENT := true
                          f'{out}|{out}|{self.tree}|true')
         self.assertTrue(out.is_absolute())
         self.assertEqual((self.work / s1.RESULT).read_bytes(), source.read_bytes())
+        self.assertFalse((self.work / ('earlier-' + s1.RESULT)).exists())
         # The record of the sources is beside the image. Without it the image is as good, but nobody may publish it.
         listing = (self.work / (s1.RESULT + s1.SOURCES)).read_text()
         self.assertIn(f'\n# recovery twrp, build {s1.BUILD}\n# image {sha(source.read_bytes())}\n', listing)
@@ -1248,6 +1275,19 @@ TW_NO_BATT_PERCENT := true
         self.assertEqual(code, 0, text)
         self.assertIn('BUILD PASSED', text)
         self.assertIn('NOTE: the sources were not written down', text)
+
+    def test_the_image_from_before_is_kept(self):
+        self.go('apply')
+        kept = self.work / ('earlier-' + s1.RESULT)
+        self.work.mkdir(exist_ok=True)
+        (self.work / s1.RESULT).write_bytes(b'on the phone now')
+        for size in (1, 2):         # the second build must not push it out
+            entries = dict(good_entries(), note=(0o100644, b'x' * size))
+            code, text = self.build_with(entries)
+            self.assertEqual(code, 0, text)
+            self.assertEqual(kept.read_bytes(), b'on the phone now')
+            self.assertEqual('is kept as' in text, size == 1)
+            self.assertEqual((self.work / s1.RESULT).read_bytes(), image(entries))
 
     def test_failed_build_shows_the_error_log(self):
         self.go('apply')
@@ -1526,6 +1566,10 @@ class Fox(unittest.TestCase):
         for name, pairs in s1.FOX_RAND.items():
             (self.tree / name).parent.mkdir(parents=True, exist_ok=True)
             (self.tree / name).write_text('/* stand-in */\n' + '\n   body();\n}\n'.join(old for old, new in pairs) + '\n')
+        self.fonts = {name: b'font ' + name.encode() for name in (*s1.FOX_FONTS, *s1.FOX_FONTS.values())}
+        (self.tree / s1.FONTS).mkdir(parents=True)
+        for name, body in self.fonts.items():
+            (self.tree / s1.FONTS / name).write_bytes(body)
         self.fox_pins = (s1.FOX_BEFORE, s1.FOX_RES_WANT, s1.FOX_SPLASH)
         s1.FOX_BEFORE = {name: sha(data) for name, data in self.old.items()}
         s1.FOX_RES_WANT = sha(self.port[s1.FOX_RES] + s1.FOX_RES_ADD.encode())
@@ -1605,6 +1649,68 @@ class Fox(unittest.TestCase):
         self.assertEqual((self.device / 'init/pdx256-start.rc').read_text(), s1.START_RC)
         self.assertEqual(self.go('undo')[0], 0)
         self.assertEqual(self.listing(), self.before)
+
+    def test_fonts_that_may_not_be_passed_on(self):
+        folder = self.tree / s1.FONTS
+        (folder / 'EuclidFlex-Regular.ttf').unlink()        # a revision that has one of them no more
+        self.before = self.listing()
+        code, text = self.go('apply')
+        self.assertEqual(code, 0, text)
+        self.assertIn('Stage 1 is applied.', self.go('state')[1])
+        self.assertFalse((folder / 'EuclidFlex-Regular.ttf').exists())
+        for name, source in s1.FOX_FONTS.items():
+            if name != 'EuclidFlex-Regular.ttf':
+                self.assertEqual((folder / name).read_bytes(), self.fonts[source], name)
+        # A sync that brings the old one back is noticed, and the build folder follows.
+        (folder / 'Chococooky.ttf').write_bytes(b'the old one')
+        self.assertIn('before  ' + s1.FONTS + '/Chococooky.ttf', self.go('state')[1])
+        self.assertEqual(self.go('build')[0], 2)
+        self.assertEqual(self.go('apply')[0], 0)
+        built = self.tree / s1.FOX_OUT / s1.PRODUCT / 'recovery/root/twres/fonts'
+        built.mkdir(parents=True)
+        (built / 'Chococooky.ttf').write_bytes(b'the old one')
+        (built / 'Roboto-Medium.ttf').write_bytes(b'another')
+        (self.tree / 'build/soong/soong_ui.bash').chmod(0o755)
+        for where, name, value in ((os, 'geteuid', lambda: 1000), (s1, 'write_settings', lambda place: None)):
+            self.addCleanup(setattr, where, name, getattr(where, name))
+            setattr(where, name, value)
+        self.go('build')            # the stand-in build makes no image. The copy is made before it runs
+        self.assertEqual((built / 'Chococooky.ttf').read_bytes(), self.fonts['InterDisplay-Regular.ttf'])
+        self.assertEqual((built / 'Roboto-Medium.ttf').read_bytes(), b'another')
+        self.assertEqual(self.go('undo')[0], 0)
+        now = {name: body for name, body in self.listing().items() if not name.startswith(s1.FOX_OUT)}
+        self.assertEqual(now, dict(self.before, **{s1.FONTS + '/Chococooky.ttf': b'the old one'}))
+
+    def test_without_the_free_font_nothing_is_changed(self):
+        (self.tree / s1.FONTS / 'InterDisplay-Medium.ttf').unlink()
+        before = self.listing()
+        code, text = self.go('apply')
+        self.assertEqual(code, 2)
+        self.assertIn('InterDisplay-Medium.ttf is not in the tree', text)
+        self.assertEqual(self.listing(), before)
+
+    def test_the_old_fonts_are_not_in_the_patch(self):
+        def git(*args):
+            done = subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', *args],
+                                  cwd=self.tree / 'bootable/recovery', capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        for name in s1.FOX_FONTS:           # what a font looks like to git: no text
+            (self.tree / s1.FONTS / name).write_bytes(b'\0\1' + name.encode() * 40)
+        git('init', '-q'), git('remote', 'add', 'origin', 'https://example.org/recovery')
+        git('add', '-A'), git('commit', '-qm', 'x')
+        self.go('apply')
+        code, text = self.go('sources')
+        self.assertEqual(code, 0, text)
+        patch = (self.work / ('tree' + s1.CHANGES)).read_text()
+        self.assertIn('data.cpp', patch)
+        self.assertNotIn('.ttf', patch)
+        self.assertNotIn('GIT binary patch', patch)
+        listing = (self.work / ('tree' + s1.SOURCES)).read_text()
+        for name, source in s1.FOX_FONTS.items():
+            self.assertIn(f'\n# not in the patch: {s1.FONTS}/{name} is a copy of {source} beside it\n', listing)
+        self.go('undo')             # then they are the ones of the revision again, and there is nothing to say
+        self.go('sources')
+        self.assertNotIn('.ttf', (self.work / ('tree' + s1.SOURCES)).read_text())
 
     def test_an_unknown_board_file_stops_apply(self):
         (self.device / 'BoardConfig.mk').write_text('# somebody else\n')

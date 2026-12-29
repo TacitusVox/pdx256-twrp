@@ -28,7 +28,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-EDITION = 3     # the tools for the LineageOS zip ask for it, so that a copy from an older bundle is noticed
+EDITION = 4     # the tools for the LineageOS zip ask for it, so that a copy from an older bundle is noticed
 HOME = Path.home()
 ROOT = HOME / 'xperia-265'
 RECOVERY_BYTES = 104857600
